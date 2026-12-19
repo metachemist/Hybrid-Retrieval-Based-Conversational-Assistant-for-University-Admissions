@@ -53,8 +53,10 @@ class Settings(BaseSettings):
     # errored or returned nothing on a request. It sits in a separate quota
     # bucket and behind its own circuit breaker, so a blip on the primary model
     # no longer takes generation fully offline (OpenAI is usually not
-    # configured). Set to "" to disable; keep it on a currently available model.
-    GEMINI_FALLBACK_MODEL: str = "gemini-2.0-flash"
+    # configured). Set to "" to disable; keep it on a currently available model
+    # (gemini-2.0-flash was retired by Google and now returns 404). Also the
+    # default judge model for scripts/evaluate.py.
+    GEMINI_FALLBACK_MODEL: str = "gemini-2.5-flash"
     # Per-call retry budget for a single Gemini model on transient failures
     # (429 / 5xx / network blip). 1 disables retries.
     GEMINI_MAX_ATTEMPTS: int = 3

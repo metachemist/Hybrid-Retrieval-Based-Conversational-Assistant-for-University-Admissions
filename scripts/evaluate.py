@@ -9,12 +9,22 @@ For each query with ground-truth `relevant_documents`, computes Recall@5,
 Recall@10 and MRR separately for keyword-only, semantic-only, and hybrid
 retrieval (the comparison called for in docs/IMPLEMENTATION_PLAN.md Phase
 4.5/8.2). For every query, also runs the full generation pipeline (same
-steps as app/api/chat.py) and scores the answer for groundedness using GPT-4o-mini as the judge model - a different checkpoint
-than the GPT-4o answer-generator, though not a fully independent vendor
-(Anthropic/Gemini keys were not reliably usable in this environment at
-the time this was written; swap in a genuinely separate provider if one
-becomes available, to reduce self-grading bias). Also scores citation
-validity and response latency.
+steps as app/api/chat.py) and scores the answer for groundedness with an
+LLM judge. The judge is a Gemini model - by default GEMINI_FALLBACK_MODEL,
+a different checkpoint from the GEMINI_MODEL answer-generator - chosen via
+--judge-model (or the EVAL_JUDGE_MODEL env var). NOTE ON SELF-GRADING
+BIAS: generator and judge are both Gemini (same vendor, possibly shared
+training lineage), so groundedness scores are self-graded and likely
+optimistic; a human spot-check of a sample of responses should be done
+before quoting them. Also scores citation validity (reported with its
+denominator - answered queries that emitted at least one [N] marker -
+alongside the no-answer rate) and response latency.
+
+Judge and generation calls retry transient failures (429/5xx) with
+exponential backoff, and a short sleep runs between queries, to stay
+inside Gemini free-tier rate limits. The output JSON records the run
+configuration (embedding model, generator model, judge model, date,
+query counts) next to the summary and per-query results.
 
 This is an automated proxy for the "Answer Correctness (human eval)"
 target in the plan, not a replacement for it - a sample of responses
@@ -22,19 +32,29 @@ should still be spot-checked by a human before quoting these numbers in
 the thesis.
 
 Usage:
-    python scripts/evaluate.py [--limit N] [--skip-generation] [--output path.json]
+    python scripts/evaluate.py [--limit N] [--skip-generation]
+                               [--judge-model MODEL] [--sleep SECONDS]
+                               [--output path.json]
 """
 import argparse
 import asyncio
 import csv
+import datetime
 import json
 import os
+import random
 import re
 import statistics
 import sys
 import time
 
+# Settings load `.env` relative to the current working directory; the real
+# file lives in backend/. Load it explicitly so the script works when invoked
+# from the repo root (the documented usage) as well as from backend/.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'backend'))
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), '..', 'backend', '.env'))
 
 from app.core.database import SessionLocal
 from app.models import Document
@@ -44,6 +64,24 @@ from app.services.retrieval.hybrid_retriever import HybridRetriever
 from app.services.rag.prompt import create_rag_prompt
 from app.services.rag.llm_provider import get_llm_provider
 from app.services.analytics.topic_classifier import classify as classify_topic
+
+import logging
+
+# The evaluation runs dozens of queries in one process; SQLAlchemy's
+# per-statement INFO logging floods the console (tens of thousands of lines)
+# during that. Setting the logger level is not enough: with create_engine
+# (echo=True) the engine logs through InstanceLogger, which calls _log()
+# directly and bypasses isEnabledFor(). A logger filter is consulted in
+# Logger.handle() regardless, so drop everything below WARNING there.
+class _QuietSqlFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING
+
+
+for _name in ("sqlalchemy", "sqlalchemy.engine", "sqlalchemy.engine.Engine"):
+    _sql_logger = logging.getLogger(_name)
+    _sql_logger.setLevel(logging.WARNING)
+    _sql_logger.addFilter(_QuietSqlFilter())
 
 DATASET_PATH = os.path.join(
     os.path.dirname(__file__), '..', 'data', 'test-queries', 'evaluation_dataset.csv'
@@ -125,6 +163,11 @@ def compute_recall_mrr(retrieved_titles, relevant_docs):
 
 
 def evaluate_retrieval(retriever, query, db, relevant_docs, top_k=25):
+    # Score retrieval on the query the app actually retrieves with: Roman Urdu
+    # and code-mixed queries are spelling-normalized first (app/api/chat.py).
+    lang, _ = language_detector.detect(query)
+    if lang in ('ur', 'mixed'):
+        query = normalizer.normalize(query)
     kw = retriever._keyword_search(query, db, top_k=top_k)
     sem = retriever._semantic_search(query, db, top_k=top_k)
     hybrid = retriever.retrieve(query=query, db=db, top_k=top_k, use_hybrid=True)
@@ -202,9 +245,131 @@ async def run_generation(query, db, retriever, llm_provider):
     }
 
 
-def make_judge_client():
-    from openai import AsyncOpenAI
-    return AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=30.0)
+# Retry policy for judge calls under Gemini free-tier rate limits (429/5xx).
+JUDGE_MAX_ATTEMPTS = 5
+JUDGE_BASE_DELAY = 2.0   # seconds; doubles per attempt
+JUDGE_MAX_DELAY = 30.0
+# Short pause between queries so generation + judge stay under the free-tier
+# per-minute request budget (2 calls per query plus embeddings).
+DEFAULT_SLEEP_BETWEEN_QUERIES = 1.5
+
+# Statuses worth retrying: rate limits and transient server errors.
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def _retryable_status(exc: Exception) -> bool:
+    """True for a rate-limit / transient-server / transport failure."""
+    code = getattr(exc, 'code', None)
+    if isinstance(code, int):
+        return code in _RETRYABLE_STATUS
+    resp = getattr(exc, 'response', None)
+    code = getattr(resp, 'status_code', None)
+    if isinstance(code, int):
+        return code in _RETRYABLE_STATUS
+    return isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError))
+
+
+class GeminiJudge:
+    """Gemini-backed judge client (different checkpoint than the generator).
+
+    Uses the google-genai async API with exponential backoff on transient
+    failures so a free-tier 429 does not abort the whole run.
+    """
+
+    def __init__(self, model: str):
+        if not settings.GEMINI_API_KEY:
+            raise RuntimeError("GEMINI_API_KEY is required for the LLM judge")
+        if model == settings.GEMINI_MODEL:
+            print(
+                f"WARNING: judge model {model!r} equals the generator model; "
+                "groundedness scores will be fully self-graded."
+            )
+        from google import genai
+        from google.genai import types
+        self.model = model
+        self._client = genai.Client(
+            api_key=settings.GEMINI_API_KEY,
+            http_options=types.HttpOptions(timeout=60_000),
+        )
+        self._types = types
+        # Thinking config is model-family specific: 2.5-series takes
+        # thinking_budget, 3.x takes thinking_level (the wrong one is a 400).
+        # A judge verdict is one short JSON object, so thinking is wasted
+        # tokens - and on 2.5-series default thinking would silently eat the
+        # output budget and truncate the JSON mid-string.
+        if model.startswith('gemini-2.5'):
+            self._thinking_config = types.ThinkingConfig(thinking_budget=0)
+        elif model.startswith('gemini-3.'):
+            self._thinking_config = types.ThinkingConfig(thinking_level='low')
+        else:
+            self._thinking_config = None
+
+    def _build_config(self, system_prompt: str):
+        kwargs = {
+            'system_instruction': system_prompt,
+            'temperature': 0.0,
+            # Headroom so remaining thinking tokens (if any) can never
+            # truncate the verdict JSON.
+            'max_output_tokens': 1024,
+        }
+        if self._thinking_config is not None:
+            kwargs['thinking_config'] = self._thinking_config
+        return self._types.GenerateContentConfig(**kwargs)
+
+    async def complete(self, system_prompt: str, user_prompt: str) -> str:
+        config = self._build_config(system_prompt)
+        last_error = None
+        for attempt in range(JUDGE_MAX_ATTEMPTS):
+            try:
+                response = await self._client.aio.models.generate_content(
+                    model=self.model, contents=user_prompt, config=config,
+                )
+                try:
+                    text = response.text
+                except Exception:  # SDK raises when the only candidate was blocked
+                    text = None
+                if text and text.strip():
+                    return text
+                last_error = RuntimeError("empty judge response")
+            except Exception as e:
+                # Model rejected our thinking config (e.g. a checkpoint that
+                # supports neither budget nor level): drop it and retry.
+                if self._thinking_config is not None and 'thinking' in str(e).lower():
+                    print(f"    judge {self.model}: thinking config rejected ({e}); "
+                          "retrying without it")
+                    self._thinking_config = None
+                    config = self._build_config(system_prompt)
+                    continue
+                if not _retryable_status(e) or attempt + 1 >= JUDGE_MAX_ATTEMPTS:
+                    raise
+                last_error = e
+                delay = min(JUDGE_MAX_DELAY, JUDGE_BASE_DELAY * (2 ** attempt))
+                print(f"    judge {self.model} attempt {attempt + 1}/{JUDGE_MAX_ATTEMPTS} "
+                      f"failed ({e}); retrying in {delay:.1f}s")
+                await asyncio.sleep(delay + random.uniform(0, 1.0))
+                continue
+            # Empty-but-successful response: also worth a bounded retry.
+            delay = min(JUDGE_MAX_DELAY, JUDGE_BASE_DELAY * (2 ** attempt))
+            print(f"    judge {self.model} attempt {attempt + 1}/{JUDGE_MAX_ATTEMPTS} "
+                  f"returned empty; retrying in {delay:.1f}s")
+            await asyncio.sleep(delay + random.uniform(0, 1.0))
+        raise last_error or RuntimeError("judge failed")
+
+
+def make_judge_client(model: str = None) -> GeminiJudge:
+    """Build the judge client. Model defaults to EVAL_JUDGE_MODEL env var,
+    then GEMINI_FALLBACK_MODEL (a different Gemini checkpoint from the
+    GEMINI_MODEL answer-generator)."""
+    judge_model = (
+        model
+        or os.environ.get('EVAL_JUDGE_MODEL')
+        or settings.GEMINI_FALLBACK_MODEL
+    )
+    if not judge_model:
+        raise RuntimeError(
+            "No judge model: pass --judge-model or set GEMINI_FALLBACK_MODEL"
+        )
+    return GeminiJudge(judge_model)
 
 
 async def judge_response(judge_client, query, response_text, context):
@@ -215,19 +380,13 @@ async def judge_response(judge_client, query, response_text, context):
 
     user_prompt = f"SOURCE CONTEXT:\n{context}\n\nQUERY: {query}\n\nRESPONSE: {response_text}"
     try:
-        completion = await judge_client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": JUDGE_SYSTEM},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.0,
-            max_tokens=200,
-        )
-        raw = completion.choices[0].message.content or ""
+        raw = await judge_client.complete(JUDGE_SYSTEM, user_prompt)
         match = re.search(r'\{.*\}', raw, re.DOTALL)
         if match:
-            return json.loads(match.group(0))
+            try:
+                return json.loads(match.group(0))
+            except json.JSONDecodeError:
+                pass
         return {'verdict': 'unparseable', 'reason': raw[:200]}
     except Exception as e:
         return {'verdict': 'error', 'reason': str(e)}
@@ -257,16 +416,34 @@ def summarize(per_query):
 
     gen_rows = [r for r in per_query if r.get('generation')]
     if gen_rows:
-        no_answer_rate = statistics.mean(
-            1.0 if is_no_answer(r['generation']['response']) else 0.0 for r in gen_rows
+        no_answer_count = sum(
+            1 for r in gen_rows if is_no_answer(r['generation']['response'])
         )
-        valid_flags = [
-            r['generation']['citation_markers_valid'] for r in gen_rows
-            if r['generation']['citation_markers_valid'] is not None
+        no_answer_rate = no_answer_count / len(gen_rows)
+        # Citation validity denominator: answered queries only (responses that
+        # are not the canned no-answer refusal). Among those, only responses
+        # that actually emitted >=1 [N] marker have a True/False validity flag;
+        # answered responses with zero markers are counted separately.
+        answered_rows = [
+            r for r in gen_rows
+            if not is_no_answer(r['generation']['response'])
+            and not r['generation']['response'].startswith('[ERROR:')
+            and not r['generation']['response'].startswith('[skipped')
         ]
-        citation_valid_rate = statistics.mean(1.0 if v else 0.0 for v in valid_flags) if valid_flags else None
+        answered_with_marker = [
+            r for r in answered_rows
+            if r['generation'].get('citation_markers_valid') is not None
+        ]
+        citation_valid_rate = (
+            statistics.mean(
+                1.0 if r['generation']['citation_markers_valid'] else 0.0
+                for r in answered_with_marker
+            ) if answered_with_marker else None
+        )
         latencies = [r['generation']['latency_ms'] for r in gen_rows]
         verdicts = [r.get('judge', {}).get('verdict') for r in gen_rows]
+        # Groundedness denominator: all generated responses (no-answer refusals
+        # count as not grounded, since the user got no usable answer).
         grounded_rate = statistics.mean(
             1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in verdicts if v
         ) if verdicts else None
@@ -277,9 +454,15 @@ def summarize(per_query):
 
         summary['generation'] = {
             'n': len(gen_rows),
+            'answered_n': len(answered_rows),
+            'no_answer_count': no_answer_count,
             'no_answer_rate': no_answer_rate,
             'citation_valid_rate': citation_valid_rate,
+            'citation_denominator_n': len(answered_with_marker),
+            'citation_denominator': 'answered queries with >=1 citation marker',
             'grounded_or_partial_rate': grounded_rate,
+            'grounded_denominator_n': sum(1 for v in verdicts if v),
+            'grounded_denominator': 'all generated responses (no-answer counts as not grounded)',
             'avg_latency_ms': statistics.mean(latencies),
             'p95_latency_ms': percentile(latencies, 0.95),
             'topic_classification_accuracy': statistics.mean(topic_matches) if topic_matches else None,
@@ -315,12 +498,17 @@ def print_summary(summary):
         print("\n" + "=" * 60)
         print("GENERATION METRICS")
         print("=" * 60)
-        print(f"  No-answer rate:              {g['no_answer_rate']:.1%}")
+        print(f"  Responses generated:         {g['n']}")
+        print(f"  Answered (non-refusal):      {g['answered_n']}")
+        print(f"  No-answer rate:              {g['no_answer_rate']:.1%}  "
+              f"({g['no_answer_count']}/{g['n']})")
         if g['citation_valid_rate'] is not None:
-            print(f"  Citation marker validity:     {g['citation_valid_rate']:.1%}")
+            print(f"  Citation marker validity:     {g['citation_valid_rate']:.1%}  "
+                  f"(denominator: {g['citation_denominator_n']} {g['citation_denominator']})")
         if g['grounded_or_partial_rate'] is not None:
             print(f"  Grounded/partial (LLM judge): {g['grounded_or_partial_rate']:.1%}  "
-                  f"<- proxy for Answer Correctness, verify with human sample")
+                  f"(denominator: {g['grounded_denominator_n']} {g['grounded_denominator']})")
+            print("    <- proxy for Answer Correctness, verify with human sample")
         print(f"  Avg latency:                  {g['avg_latency_ms'] / 1000:.2f}s")
         print(f"  P95 latency:                  {g['p95_latency_ms'] / 1000:.2f}s")
         if g['topic_classification_accuracy'] is not None:
@@ -359,16 +547,43 @@ async def main():
     parser.add_argument('--limit', type=int, default=None, help="Only run the first N queries")
     parser.add_argument('--skip-generation', action='store_true', help="Retrieval metrics only (fast, no LLM calls)")
     parser.add_argument('--output', default=DEFAULT_OUTPUT, help="Path to write detailed JSON results")
+    parser.add_argument(
+        '--judge-model', default=None,
+        help="Gemini model for the groundedness judge (default: EVAL_JUDGE_MODEL "
+             "env var, then GEMINI_FALLBACK_MODEL; must differ from the generator)"
+    )
+    parser.add_argument(
+        '--sleep', type=float, default=DEFAULT_SLEEP_BETWEEN_QUERIES,
+        help="Seconds to sleep between queries (free-tier rate-limit pacing)"
+    )
     args = parser.parse_args()
 
     dataset = load_dataset(DATASET_PATH)
+    total_dataset_rows = len(dataset)
     if args.limit:
         dataset = dataset[:args.limit]
 
     db = SessionLocal()
     retriever = HybridRetriever()
     llm_provider = get_llm_provider() if not args.skip_generation else None
-    judge = make_judge_client() if not args.skip_generation else None
+    judge = make_judge_client(args.judge_model) if not args.skip_generation else None
+    judge_model = judge.model if judge is not None else None
+
+    config = {
+        'date': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d'),
+        'embedding_model': settings.EMBEDDING_MODEL,
+        'embedding_dimension': settings.EMBEDDING_DIMENSION,
+        'generator_model': settings.GEMINI_MODEL,
+        'judge_model': judge_model,
+        'dataset': os.path.relpath(DATASET_PATH, os.path.join(os.path.dirname(__file__), '..')),
+        'dataset_rows_total': total_dataset_rows,
+        'queries_run': len(dataset),
+        'retrieval_scored_queries': sum(1 for r in dataset if r['relevant_documents']),
+        'generation_scored_queries': 0 if args.skip_generation else len(dataset),
+        'skip_generation': bool(args.skip_generation),
+        'sleep_between_queries_s': args.sleep,
+    }
+    print(f"Config: {json.dumps(config, indent=2)}")
 
     per_query = []
     for i, row in enumerate(dataset):
@@ -396,6 +611,8 @@ async def main():
             gen = await run_generation(query, db, retriever, llm_provider)
             result['generation'] = gen
             result['judge'] = await judge_response(judge, query, gen['response'], gen['context_for_judge'])
+            if args.sleep > 0 and i < len(dataset) - 1:
+                await asyncio.sleep(args.sleep)
 
         per_query.append(result)
 
@@ -405,7 +622,10 @@ async def main():
     print_summary(summary)
 
     with open(args.output, 'w', encoding='utf-8') as f:
-        json.dump({'summary': summary, 'per_query': per_query}, f, indent=2, ensure_ascii=False)
+        json.dump(
+            {'config': config, 'summary': summary, 'per_query': per_query},
+            f, indent=2, ensure_ascii=False
+        )
     print(f"\nDetailed results written to {args.output}")
 
 

@@ -153,16 +153,30 @@ class GeminiProvider(LLMProviderBase):
             )
         return self._client
 
+    def _thinking_config(self):
+        """Keep hidden thinking small, in the form this model family accepts.
+
+        This is a straight RAG-answer task, not multi-step reasoning; at the
+        default thinking level the model spends most of max_output_tokens on
+        hidden thinking tokens and truncates the actual answer before it starts.
+        3.x takes thinking_level, 2.5 takes thinking_budget, and older models
+        (e.g. gemini-2.0-flash) reject any thinking config with a 400 - which
+        once made the fallback model fail on every request.
+        """
+        from google.genai import types
+        if self.model.startswith("gemini-2.5"):
+            return types.ThinkingConfig(thinking_budget=0)
+        if self.model.startswith("gemini-2.") or self.model.startswith("gemini-1."):
+            return None
+        return types.ThinkingConfig(thinking_level="low")
+
     def _config(self, system_prompt: str, temperature: float, max_tokens: int):
         from google.genai import types
         return types.GenerateContentConfig(
             system_instruction=system_prompt or None,
             temperature=temperature,
             max_output_tokens=max_tokens,
-            # This is a straight RAG-answer task, not multi-step reasoning; at the
-            # default thinking level, gemini-3.6-flash spends most of max_output_tokens
-            # on hidden thinking tokens and truncates the actual answer before it starts.
-            thinking_config=types.ThinkingConfig(thinking_level="low"),
+            thinking_config=self._thinking_config(),
         )
 
     async def generate(

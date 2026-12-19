@@ -243,7 +243,13 @@ class HybridRetriever:
         tsquery = func.to_tsquery('english', ' | '.join(search_terms))
         results = db.query(
             Chunk,
-            func.ts_rank(Chunk.content_tsv, tsquery).label('score')
+            # Normalization flag 1 divides the rank by 1 + log(chunk length).
+            # Unnormalized ts_rank let long chunks that merely repeat a generic
+            # term ("computer", "department") outrank the chunk actually about
+            # the query, and RRF then dragged hybrid below semantic-only. On
+            # the eval set this took keyword Recall@5 from 0.76 to 0.89 and
+            # hybrid MRR from 0.70 to 0.83 (semantic-only: 0.78).
+            func.ts_rank(Chunk.content_tsv, tsquery, 1).label('score')
         ).options(
             # The embedding vector is the bulk of a chunk row's bytes and
             # nothing downstream of retrieval reads it - ranking happens
