@@ -58,7 +58,27 @@ class LanguageDetector:
         # frequent misspellings of admission-domain terms
         'admisn', 'admn', 'addmission', 'admisison',
         'fii', 'forme', 'laast', 'digree', 'kul', 'kull',
+        # Chat / SMS spellings, as real users type them. Missing these tagged
+        # logged queries like "mujhe botany mn admission lenaa h" and
+        # "Kya pre medical wale bache bs in physics mn apply krksty" as English.
+        'mn', 'h', 'hy', 'tk', 'tak', 'yhn', 'yahan', 'wahan', 'aik', 'ek', 'saal',
+        'mujhe', 'mujeh', 'mujhay', 'mjhe', 'muje', 'meine', 'maine', 'mene', 'humne',
+        'lena', 'lenaa', 'lene', 'leni', 'dena', 'dene', 'deni', 'dain', 'dein',
+        'kia', 'kiaa', 'krun', 'krne', 'krni', 'kro', 'krksty', 'krskta', 'krsakta',
+        'skta', 'skti', 'skte', 'sakty', 'skty',
+        'batao', 'btao', 'bataen', 'bataein', 'bta', 'bata',
+        'bache', 'bachay', 'bacha', 'bachon', 'konsi', 'kon', 'kis', 'kisi', 'kitny',
+        'hongi', 'hogya', 'gya', 'gyi', 'rha', 'rhi', 'rhe',
+        'chahta', 'chahti', 'chahte', 'chahie', 'chaahiye',
+        'nhi', 'nai', 'kyunke', 'kyunki', 'agar', 'tou', 'jab', 'jo',
     }
+
+    # Code-mixed questions are often mostly English words ("but in reality
+    # yhn to aik batch ki 2 2 saal tk convocation nahi hoti": 3 of 13 tokens
+    # are Urdu markers, under the 30% bar). Two or more unambiguous markers
+    # making up at least this share of the query still mark it as mixed.
+    MIXED_MIN_HITS = 2
+    MIXED_MIN_RATIO = 0.15
     
     def __init__(self):
         self.roman_urdu_regex = [
@@ -86,6 +106,8 @@ class LanguageDetector:
 
         # Fraction of the query that reads as Roman Urdu, 0..1
         roman_urdu_score = self._calculate_roman_urdu_score(text)
+        tokens = re.findall(r'[a-z]+', text)
+        marker_hits = sum(1 for t in tokens if t in self.ROMAN_URDU_MARKERS)
 
         # Try langdetect for baseline
         try:
@@ -101,6 +123,9 @@ class LanguageDetector:
                 # langdetect still reads it as English -> genuinely code-mixed
                 return ('mixed', roman_urdu_score)
             return ('ur', roman_urdu_score)
+        if (marker_hits >= self.MIXED_MIN_HITS
+                and marker_hits / len(tokens) >= self.MIXED_MIN_RATIO):
+            return ('mixed', roman_urdu_score)
         return ('en', 1.0 - roman_urdu_score)
 
     def _calculate_roman_urdu_score(self, text: str) -> float:

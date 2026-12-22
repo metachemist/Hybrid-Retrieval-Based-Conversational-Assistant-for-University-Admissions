@@ -66,3 +66,29 @@ class TestLanguageDetector:
         ]:
             lang, _ = self.detector.detect(q)
             assert lang == 'en', f"Failed for: {q}"
+
+    def test_chat_style_roman_urdu(self):
+        """Texting spellings real users sent, which were logged as English."""
+        for q in [
+            "mujhe botany mn admission lenaa h",
+            "mujeh admissio lena h",
+            "urdu mn batao kyaa krun",
+            "Kya pre medical wale bache bs in physics mn apply krksty",
+        ]:
+            lang, _ = self.detector.detect(q)
+            assert lang in ('ur', 'mixed'), f"Failed for: {q}"
+
+    def test_mostly_english_code_mixed(self):
+        """A few Urdu markers in a mostly-English sentence still make it mixed."""
+        q = "but in reality yhn to aik batch ki 2 2 saal tk convocation nahi hoti"
+        assert self.detector.detect(q)[0] in ('ur', 'mixed')
+
+    def test_logged_english_queries_stay_english(self):
+        for q in [
+            "Fee structure for CS for year 2026",
+            "Hello Rehnuma, whats the fee structure of CS for year 2027",
+            "Can the students of pre medical group of fsc apply in bs physics in ku",
+            "okay who are the teachers in the cs department",
+            "how can I contact to her?",
+        ]:
+            assert self.detector.detect(q)[0] == 'en', f"Failed for: {q}"

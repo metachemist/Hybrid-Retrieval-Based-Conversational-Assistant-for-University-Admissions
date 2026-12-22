@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # for durable uploads.
     UPLOAD_DIR: str = "data/raw"
 
+    # Wake the database and open the Gemini clients in the background at
+    # startup (see app/__init__.py), so the first user does not pay ~7 s of
+    # one-off setup. Costs one embedding call per process start.
+    WARMUP_ON_STARTUP: bool = True
+
     # Retrieval Settings
     RETRIEVAL_TOP_K: int = 20
     RRF_K: int = 60

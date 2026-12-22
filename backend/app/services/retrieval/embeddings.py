@@ -24,6 +24,14 @@ logger = logging.getLogger(__name__)
 _DOC_TASK = "RETRIEVAL_DOCUMENT"
 _QUERY_TASK = "RETRIEVAL_QUERY"
 
+# A query embedding normally returns in ~0.5 s, but measured with fresh
+# connections about 1 call in 5 stalled for 20-60 s, and that stall landed
+# directly on the user's answer time. A retry on a new request almost always
+# comes back at the normal speed, so the query path gives up early and tries
+# again. Ingestion batches keep the client's long default timeout.
+_QUERY_TIMEOUT_MS = 3_000
+_QUERY_MAX_ATTEMPTS = 3
+
 
 def _l2_normalize(vec: np.ndarray) -> np.ndarray:
     """Scale a vector (or each row of a matrix) to unit L2 norm."""
@@ -52,7 +60,13 @@ class EmbeddingModel:
             )
         return self._client
 
-    def _embed(self, texts: List[str], task_type: str, batch_size: int = 100) -> np.ndarray:
+    def _embed(
+        self,
+        texts: List[str],
+        task_type: str,
+        batch_size: int = 100,
+        timeout_ms: Optional[int] = None,
+    ) -> np.ndarray:
         """Embed a list of texts for the given task type, batching API calls."""
         from google.genai import types
 
@@ -60,6 +74,7 @@ class EmbeddingModel:
         config = types.EmbedContentConfig(
             task_type=task_type,
             output_dimensionality=settings.EMBEDDING_DIMENSION,
+            http_options=types.HttpOptions(timeout=timeout_ms) if timeout_ms else None,
         )
 
         vectors: List[List[float]] = []
@@ -87,8 +102,20 @@ class EmbeddingModel:
         return embeddings
 
     def encode_query(self, text: str) -> np.ndarray:
-        """Embed a single search query (RETRIEVAL_QUERY task)."""
-        return self._embed([text], _QUERY_TASK)[0]
+        """Embed a single search query (RETRIEVAL_QUERY task).
+
+        Short per-attempt timeout with retries; see _QUERY_TIMEOUT_MS.
+        """
+        for attempt in range(_QUERY_MAX_ATTEMPTS):
+            try:
+                return self._embed([text], _QUERY_TASK, timeout_ms=_QUERY_TIMEOUT_MS)[0]
+            except Exception as e:
+                if attempt + 1 >= _QUERY_MAX_ATTEMPTS:
+                    raise
+                logger.warning(
+                    "Query embedding attempt %d/%d failed: %s - retrying",
+                    attempt + 1, _QUERY_MAX_ATTEMPTS, e,
+                )
 
 
 # Singleton

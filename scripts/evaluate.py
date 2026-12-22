@@ -63,9 +63,9 @@ from app.models import Document
 from app.core.config import settings
 from app.services.roman_urdu import LanguageDetector, RomanUrduNormalizer
 from app.services.retrieval.hybrid_retriever import HybridRetriever
-from app.services.rag.prompt import create_rag_prompt
 from app.services.rag.llm_provider import get_llm_provider
 from app.services.analytics.topic_classifier import classify as classify_topic
+from app.api.chat import ChatRequest, _build_rag_context
 
 import logging
 
@@ -182,12 +182,23 @@ def evaluate_retrieval(retriever, query, db, relevant_docs, top_k=25):
 
 
 async def run_generation(query, db, retriever, llm_provider):
-    start = time.time()
-    lang, _ = language_detector.detect(query)
-    normalized = normalizer.normalize(query) if lang in ('ur', 'mixed') else query
+    """Answer `query` exactly the way the app does, and time it.
 
-    results = retriever.retrieve(query=normalized, db=db, top_k=25, use_hybrid=True)
-    if not results:
+    Retrieval and prompt building go through the app's own
+    _build_rag_context (app/api/chat.py) rather than a copy of it. The copy
+    that used to live here had drifted: it retrieved 25 chunks where the app
+    uses 10, looked up each chunk's document in its own Neon round trip
+    (~2.9 s of a 7 s "latency"), dropped the answer-in-the-query's-language
+    instruction, skipped the aggregation path, and recorded the provider next
+    in line rather than the one that answered.
+    """
+    start = time.time()
+    ctx = _build_rag_context(query, db, ChatRequest(query=query))
+    lang = ctx.language if ctx else language_detector.detect(query)[0]
+    normalized = ctx.normalized_query if ctx else (
+        normalizer.normalize(query) if lang in ('ur', 'mixed') else query
+    )
+    if ctx is None:
         return {
             'response': "I couldn't find relevant information about this in the admission documents.",
             'citations': [],
@@ -195,28 +206,22 @@ async def run_generation(query, db, retriever, llm_provider):
             'has_citation_markers': False,
             'citation_markers_valid': None,
             'latency_ms': int((time.time() - start) * 1000),
+            'retrieval_ms': int((time.time() - start) * 1000),
             'language': lang,
             'provider': 'none',
             'topic_predicted': classify_topic(normalized),
             'context_for_judge': '',
         }
-
-    chunks = [c for c, s, m in results]
-    documents = {}
-    for c, s, m in results:
-        doc = db.query(Document).filter_by(id=c.doc_id).first()
-        if doc:
-            documents[str(c.doc_id)] = doc.title
-
-    system_prompt, user_prompt, citations = create_rag_prompt(
-        query=query, chunks=chunks, documents=documents, max_chunks=10
-    )
+    retrieval_ms = int((time.time() - start) * 1000)
+    citations = ctx.citations
 
     try:
-        response_text = await llm_provider.generate(
-            prompt=user_prompt, system_prompt=system_prompt, temperature=0.3, max_tokens=1024
+        response_text, provider_name = await llm_provider.generate_with_provider(
+            prompt=ctx.user_prompt,
+            system_prompt=ctx.system_prompt,
+            temperature=settings.LLM_TEMPERATURE,
+            max_tokens=ctx.max_tokens,
         )
-        provider_name = llm_provider.get_current_provider()
     except Exception as e:
         response_text = f"[ERROR: {e}]"
         provider_name = 'error'
@@ -233,6 +238,8 @@ async def run_generation(query, db, retriever, llm_provider):
         if 0 <= idx < len(citations):
             cited_documents.add(citations[idx].document_title)
 
+    # The judge sees the chunks the prompt actually carried, not a fixed 10.
+    prompt_chunks = ctx.chunks[:len(citations)] if citations else ctx.chunks[:10]
     return {
         'response': response_text,
         'citations': [c.format() for c in citations],
@@ -240,10 +247,11 @@ async def run_generation(query, db, retriever, llm_provider):
         'has_citation_markers': len(marker_indices) > 0,
         'citation_markers_valid': citation_markers_valid,
         'latency_ms': latency_ms,
+        'retrieval_ms': retrieval_ms,
         'language': lang,
         'provider': provider_name,
         'topic_predicted': classify_topic(normalized),
-        'context_for_judge': "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(chunks[:10])),
+        'context_for_judge': "\n\n".join(f"[{i + 1}] {c.content}" for i, c in enumerate(prompt_chunks)),
     }
 
 
@@ -459,15 +467,16 @@ def summarize(per_query):
         verdicts = [r.get('judge', {}).get('verdict') for r in gen_rows]
         # Groundedness denominator: all generated responses (no-answer refusals
         # count as not grounded, since the user got no usable answer).
-        grounded_rate = statistics.mean(
-            1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in verdicts if _judged(v)
-        ) if verdicts else None
+        # None, not a crash, when nothing in the group was judged - e.g. every
+        # judge call for one language hit the daily quota.
         def _grounded(rows):
             vs = [r.get('judge', {}).get('verdict') for r in rows]
             vs = [v for v in vs if _judged(v)]
             return statistics.mean(
                 1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in vs
             ) if vs else None
+
+        grounded_rate = _grounded(gen_rows)
 
         # Which model answered matters twice over: the primary and fallback
         # differ in latency, and any answer from the judge's own model is
@@ -515,9 +524,7 @@ def summarize(per_query):
             if not lang_rows:
                 continue
             lang_verdicts = [r.get('judge', {}).get('verdict') for r in lang_rows]
-            success_rate = statistics.mean(
-                1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in lang_verdicts if _judged(v)
-            ) if lang_verdicts else None
+            success_rate = _grounded(lang_rows)
             summary['by_language'][lang] = {
                 'n': len(lang_rows),
                 'judged_n': sum(1 for v in lang_verdicts if _judged(v)),
@@ -674,14 +681,19 @@ async def main():
 
     db.close()
 
-    summary = summarize(per_query)
-    print_summary(summary)
+    # Save the raw per-query results first: a full run is ~10 minutes of
+    # rate-limited API calls, and a bug in summarizing once threw all of it away.
+    def write(summary):
+        with open(args.output, 'w', encoding='utf-8') as f:
+            json.dump(
+                {'config': config, 'summary': summary, 'per_query': per_query},
+                f, indent=2, ensure_ascii=False
+            )
 
-    with open(args.output, 'w', encoding='utf-8') as f:
-        json.dump(
-            {'config': config, 'summary': summary, 'per_query': per_query},
-            f, indent=2, ensure_ascii=False
-        )
+    write(None)
+    summary = summarize(per_query)
+    write(summary)
+    print_summary(summary)
     print(f"\nDetailed results written to {args.output}")
 
 
