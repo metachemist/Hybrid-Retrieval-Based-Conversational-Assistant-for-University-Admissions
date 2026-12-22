@@ -45,10 +45,19 @@ def _http_status(exc: Exception) -> Optional[int]:
     return val if isinstance(val, int) else None
 
 
-def _is_retryable(exc: Exception) -> bool:
-    """True for a rate-limit, a 5xx, or a network blip."""
+def _is_retryable(exc: Exception, retry_overloaded: bool = True) -> bool:
+    """True for a rate-limit, a 5xx, or a network blip.
+
+    With retry_overloaded=False a 503 is not retried: Gemini returns it for
+    "model is experiencing high demand", which a retry a fraction of a second
+    later rarely clears. When another provider is next in the chain, failing
+    over at once is faster - in evaluation, retrying 503s on the primary was
+    the bulk of a ~145 s worst-case answer.
+    """
     status = _http_status(exc)
     if status is not None:
+        if status == 503 and not retry_overloaded:
+            return False
         return status in _RETRYABLE_STATUS
     return isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError))
 
@@ -132,6 +141,8 @@ class GeminiProvider(LLMProviderBase):
         self._name = name
         self._client = None
         self._max_attempts = max(1, settings.GEMINI_MAX_ATTEMPTS)
+        # Cleared by LLMProvider when another provider follows this one.
+        self.retry_overloaded = True
 
     @property
     def name(self) -> str:
@@ -204,7 +215,7 @@ class GeminiProvider(LLMProviderBase):
             except EmptyCompletionError:
                 raise
             except Exception as e:
-                if attempt + 1 >= self._max_attempts or not _is_retryable(e):
+                if attempt + 1 >= self._max_attempts or not _is_retryable(e, self.retry_overloaded):
                     raise
                 logger.warning(
                     "Gemini (%s) attempt %d/%d failed: %s - retrying",
@@ -241,7 +252,7 @@ class GeminiProvider(LLMProviderBase):
             except Exception as e:
                 # Retrying is only safe while nothing has been emitted - once a
                 # token is out, a restart would splice two answers together.
-                if emitted or attempt + 1 >= self._max_attempts or not _is_retryable(e):
+                if emitted or attempt + 1 >= self._max_attempts or not _is_retryable(e, self.retry_overloaded):
                     raise
                 logger.warning(
                     "Gemini (%s) stream attempt %d/%d failed: %s - retrying",
@@ -362,6 +373,13 @@ class LLMProvider:
         providers.append(OpenAIProvider())  # optional; skipped without OPENAI_API_KEY
 
         self.providers: List[LLMProviderBase] = providers
+        # A provider with another configured one after it fails over on an
+        # overloaded 503 instead of retrying it; the last one keeps retrying,
+        # since there is nothing left to fall back to.
+        available = [p for p in providers if p.is_available]
+        for p in available[:-1]:
+            if isinstance(p, GeminiProvider):
+                p.retry_overloaded = False
         self._failure_counts: Dict[str, int] = {p.name: 0 for p in self.providers}
         self._last_failure_at: Dict[str, float] = {p.name: 0.0 for p in self.providers}
 

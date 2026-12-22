@@ -2,48 +2,61 @@
 Tests for Roman Urdu normalization.
 """
 import pytest
+
 from app.services.roman_urdu.normalization import RomanUrduNormalizer
 
 
 class TestRomanUrduNormalizer:
     """Test cases for Roman Urdu normalization."""
-    
+
     def setup_method(self):
-        """Set up test fixtures."""
         self.normalizer = RomanUrduNormalizer(use_translation=False)
-    
-    def test_character_mapping(self):
-        """Test character-level normalization."""
-        assert self.normalizer.normalize("aa") == "a"
-        assert self.normalizer.normalize("ee") == "e"
-        assert self.normalizer.normalize("oo") == "o"
-    
-    def test_word_mapping(self):
-        """Test word-level normalization."""
-        # Without translation, words should keep original form after char mapping
-        result = self.normalizer.normalize("admisn")
-        # Should apply character mappings but not translate
-        assert result is not None
-    
+
+    @pytest.mark.parametrize("word", ["fee", "school", "committee", "degree", "zaroori", "need", "free"])
+    def test_doubled_letters_are_kept(self, word):
+        """Doubled letters are ordinary spelling; collapsing them turned "fee" into "fe"."""
+        assert self.normalizer.normalize(word) == word
+
+    @pytest.mark.parametrize("text,expected", [
+        ("kyaaa", "kya"),
+        ("zaroooori", "zaroori"),
+        ("pleeeease", "pleease"),
+    ])
+    def test_elongation_is_undone(self, text, expected):
+        assert self.normalizer.normalize(text) == expected
+
+    def test_digit_runs_are_kept(self):
+        assert self.normalizer.normalize("fee 1000 rs") == "fee 1000 rs"
+
+    @pytest.mark.parametrize("text,expected", [
+        ("admisn", "admission"),
+        ("documnets", "documents"),
+        ("fe", "fee"),
+        ("marit", "merit"),
+        ("chaiye", "chahiye"),
+        ("kese", "kaise"),
+    ])
+    def test_spelling_variants(self, text, expected):
+        assert self.normalizer.normalize(text) == expected
+
+    def test_no_translation_by_default(self):
+        """The app normalizes spelling only; Roman Urdu stays Roman Urdu."""
+        assert self.normalizer.normalize("kya fee chahiye") == "kya fee chahiye"
+
+    def test_translation_when_enabled(self):
+        translator = RomanUrduNormalizer(use_translation=True)
+        assert translator.normalize("kyaa fee chahiye") == "what fee needed"
+
+    def test_mixed_query_english_untouched(self):
+        assert (
+            self.normalizer.normalize("Fee structure kya hai for BS programs?")
+            == "fee structure kya hai for bs programs?"
+        )
+
     def test_empty_text(self):
-        """Test empty text handling."""
         assert self.normalizer.normalize("") == ""
         assert self.normalizer.normalize(None) is None
-    
+
     def test_punctuation_preservation(self):
-        """Test that punctuation is preserved."""
         text = "admission ke liye kya documents chahiye?"
-        result = self.normalizer.normalize(text)
-        assert result.endswith("?")
-    
-    def test_common_variations(self):
-        """Test common Roman Urdu variations."""
-        variations = {
-            "kull": "kul",  # Should normalize double vowels
-            "fii": "fi",   # Should normalize double vowels
-            "admisn": "admisn",  # Keep as is without translation
-        }
-        for input_text, expected in variations.items():
-            result = self.normalizer.normalize(input_text)
-            # Just verify it doesn't crash and returns something
-            assert result is not None
+        assert self.normalizer.normalize(text) == text

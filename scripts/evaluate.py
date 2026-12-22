@@ -10,12 +10,14 @@ Recall@10 and MRR separately for keyword-only, semantic-only, and hybrid
 retrieval (the comparison called for in docs/IMPLEMENTATION_PLAN.md Phase
 4.5/8.2). For every query, also runs the full generation pipeline (same
 steps as app/api/chat.py) and scores the answer for groundedness with an
-LLM judge. The judge is a Gemini model - by default GEMINI_FALLBACK_MODEL,
-a different checkpoint from the GEMINI_MODEL answer-generator - chosen via
---judge-model (or the EVAL_JUDGE_MODEL env var). NOTE ON SELF-GRADING
-BIAS: generator and judge are both Gemini (same vendor, possibly shared
-training lineage), so groundedness scores are self-graded and likely
-optimistic; a human spot-check of a sample of responses should be done
+LLM judge. The judge is a Gemini model - by default DEFAULT_JUDGE_MODEL,
+chosen to differ from both generator models (GEMINI_MODEL and
+GEMINI_FALLBACK_MODEL, either of which may serve a given answer) - set via
+--judge-model (or the EVAL_JUDGE_MODEL env var). Any answer whose generator
+model equals the judge is flagged `self_graded` and reported separately.
+NOTE ON SELF-GRADING BIAS: generator and judge are still both Gemini (same
+vendor, possibly shared training lineage), so groundedness scores are
+likely optimistic; a human spot-check of a sample of responses should be done
 before quoting them. Also scores citation validity (reported with its
 denominator - answered queries that emitted at least one [N] marker -
 alongside the no-answer rate) and response latency.
@@ -247,6 +249,10 @@ async def run_generation(query, db, retriever, llm_provider):
 
 # Retry policy for judge calls under Gemini free-tier rate limits (429/5xx).
 JUDGE_MAX_ATTEMPTS = 5
+# Default judge: a Gemini checkpoint that is neither generator model. The
+# judge used to default to GEMINI_FALLBACK_MODEL, which also generates
+# whenever the primary is overloaded - and then graded its own answers.
+DEFAULT_JUDGE_MODEL = 'gemini-2.5-flash-lite'
 JUDGE_BASE_DELAY = 2.0   # seconds; doubles per attempt
 JUDGE_MAX_DELAY = 30.0
 # Short pause between queries so generation + judge stay under the free-tier
@@ -279,10 +285,11 @@ class GeminiJudge:
     def __init__(self, model: str):
         if not settings.GEMINI_API_KEY:
             raise RuntimeError("GEMINI_API_KEY is required for the LLM judge")
-        if model == settings.GEMINI_MODEL:
+        if model in generator_models():
             print(
-                f"WARNING: judge model {model!r} equals the generator model; "
-                "groundedness scores will be fully self-graded."
+                f"WARNING: judge model {model!r} is also a generator model; "
+                "answers it served will be self-graded (flagged and reported "
+                "separately)."
             )
         from google import genai
         from google.genai import types
@@ -356,19 +363,20 @@ class GeminiJudge:
         raise last_error or RuntimeError("judge failed")
 
 
+def generator_models() -> dict:
+    """LLMProvider provider name -> the model id it generates with."""
+    models = {'gemini': settings.GEMINI_MODEL}
+    if settings.GEMINI_FALLBACK_MODEL:
+        models['gemini-fallback'] = settings.GEMINI_FALLBACK_MODEL
+    if settings.OPENAI_API_KEY:
+        models['openai'] = settings.OPENAI_MODEL
+    return models
+
+
 def make_judge_client(model: str = None) -> GeminiJudge:
-    """Build the judge client. Model defaults to EVAL_JUDGE_MODEL env var,
-    then GEMINI_FALLBACK_MODEL (a different Gemini checkpoint from the
-    GEMINI_MODEL answer-generator)."""
-    judge_model = (
-        model
-        or os.environ.get('EVAL_JUDGE_MODEL')
-        or settings.GEMINI_FALLBACK_MODEL
-    )
-    if not judge_model:
-        raise RuntimeError(
-            "No judge model: pass --judge-model or set GEMINI_FALLBACK_MODEL"
-        )
+    """Build the judge client. Model: --judge-model, then the
+    EVAL_JUDGE_MODEL env var, then DEFAULT_JUDGE_MODEL."""
+    judge_model = model or os.environ.get('EVAL_JUDGE_MODEL') or DEFAULT_JUDGE_MODEL
     return GeminiJudge(judge_model)
 
 
@@ -398,6 +406,13 @@ def percentile(values, pct):
     s = sorted(values)
     idx = min(len(s) - 1, int(len(s) * pct))
     return s[idx]
+
+
+def _judged(verdict) -> bool:
+    """True if the judge actually scored this response. A judge failure
+    (quota, outage) says nothing about the answer, so it must not count
+    as "not grounded" - it once turned a 429 quota cap into a 46% score."""
+    return bool(verdict) and verdict != 'error'
 
 
 def summarize(per_query):
@@ -445,8 +460,31 @@ def summarize(per_query):
         # Groundedness denominator: all generated responses (no-answer refusals
         # count as not grounded, since the user got no usable answer).
         grounded_rate = statistics.mean(
-            1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in verdicts if v
+            1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in verdicts if _judged(v)
         ) if verdicts else None
+        def _grounded(rows):
+            vs = [r.get('judge', {}).get('verdict') for r in rows]
+            vs = [v for v in vs if _judged(v)]
+            return statistics.mean(
+                1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in vs
+            ) if vs else None
+
+        # Which model answered matters twice over: the primary and fallback
+        # differ in latency, and any answer from the judge's own model is
+        # self-graded. Break both out rather than hide them in one average.
+        by_provider = {}
+        for name in sorted({r['generation'].get('provider') or 'none' for r in gen_rows}):
+            rows = [r for r in gen_rows if (r['generation'].get('provider') or 'none') == name]
+            lat = sorted(r['generation']['latency_ms'] for r in rows)
+            by_provider[name] = {
+                'model': rows[0]['generation'].get('generator_model'),
+                'n': len(rows),
+                'grounded_or_partial_rate': _grounded(rows),
+                'median_latency_ms': statistics.median(lat),
+                'max_latency_ms': lat[-1],
+            }
+        independent_rows = [r for r in gen_rows if not r.get('judge', {}).get('self_graded')]
+
         topic_matches = [
             1.0 if r['expected_topic'] and r['generation']['topic_predicted'] == r['expected_topic'] else 0.0
             for r in gen_rows if r['expected_topic']
@@ -461,11 +499,15 @@ def summarize(per_query):
             'citation_denominator_n': len(answered_with_marker),
             'citation_denominator': 'answered queries with >=1 citation marker',
             'grounded_or_partial_rate': grounded_rate,
-            'grounded_denominator_n': sum(1 for v in verdicts if v),
-            'grounded_denominator': 'all generated responses (no-answer counts as not grounded)',
+            'grounded_denominator_n': sum(1 for v in verdicts if _judged(v)),
+            'judge_error_n': sum(1 for v in verdicts if v == 'error'),
+            'grounded_denominator': 'responses the judge scored (no-answer counts as not grounded; judge errors excluded)',
             'avg_latency_ms': statistics.mean(latencies),
             'p95_latency_ms': percentile(latencies, 0.95),
             'topic_classification_accuracy': statistics.mean(topic_matches) if topic_matches else None,
+            'self_graded_n': len(gen_rows) - len(independent_rows),
+            'grounded_or_partial_rate_independent': _grounded(independent_rows),
+            'by_provider': by_provider,
         }
 
         for lang in ('en', 'ur', 'mixed'):
@@ -474,10 +516,11 @@ def summarize(per_query):
                 continue
             lang_verdicts = [r.get('judge', {}).get('verdict') for r in lang_rows]
             success_rate = statistics.mean(
-                1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in lang_verdicts if v
+                1.0 if v in ('grounded', 'partially_grounded') else 0.0 for v in lang_verdicts if _judged(v)
             ) if lang_verdicts else None
             summary['by_language'][lang] = {
                 'n': len(lang_rows),
+                'judged_n': sum(1 for v in lang_verdicts if _judged(v)),
                 'success_rate': success_rate,
                 'avg_latency_ms': statistics.mean(r['generation']['latency_ms'] for r in lang_rows),
             }
@@ -509,6 +552,16 @@ def print_summary(summary):
             print(f"  Grounded/partial (LLM judge): {g['grounded_or_partial_rate']:.1%}  "
                   f"(denominator: {g['grounded_denominator_n']} {g['grounded_denominator']})")
             print("    <- proxy for Answer Correctness, verify with human sample")
+        if g.get('judge_error_n'):
+            print(f"  Judge errors (excluded):      {g['judge_error_n']}  <- rerun when judge quota resets")
+        if g.get('self_graded_n'):
+            ind = g['grounded_or_partial_rate_independent']
+            print(f"  Self-graded responses:        {g['self_graded_n']}  (judge == generator); "
+                  f"grounded excluding them: {ind:.1%}" if ind is not None else "")
+        for name, p in (g.get('by_provider') or {}).items():
+            gr = f"{p['grounded_or_partial_rate']:.1%}" if p['grounded_or_partial_rate'] is not None else "n/a"
+            print(f"    {name:16s} {str(p['model']):22s} n={p['n']:<3d} grounded={gr}  "
+                  f"median={p['median_latency_ms'] / 1000:.1f}s  max={p['max_latency_ms'] / 1000:.1f}s")
         print(f"  Avg latency:                  {g['avg_latency_ms'] / 1000:.2f}s")
         print(f"  P95 latency:                  {g['p95_latency_ms'] / 1000:.2f}s")
         if g['topic_classification_accuracy'] is not None:
@@ -519,7 +572,7 @@ def print_summary(summary):
         print("=" * 60)
         for lang, stats in summary['by_language'].items():
             sr = f"{stats['success_rate']:.1%}" if stats['success_rate'] is not None else "n/a"
-            print(f"  {lang:6s}  success_rate={sr}  avg_latency={stats['avg_latency_ms'] / 1000:.2f}s  (n={stats['n']})")
+            print(f"  {lang:6s}  success_rate={sr}  avg_latency={stats['avg_latency_ms'] / 1000:.2f}s  (n={stats['n']}, judged={stats.get('judged_n', stats['n'])})")
 
     print("\n" + "=" * 60)
     print("VS. THESIS SUCCESS CRITERIA (docs/IMPLEMENTATION_PLAN.md)")
@@ -550,7 +603,8 @@ async def main():
     parser.add_argument(
         '--judge-model', default=None,
         help="Gemini model for the groundedness judge (default: EVAL_JUDGE_MODEL "
-             "env var, then GEMINI_FALLBACK_MODEL; must differ from the generator)"
+             f"env var, then {DEFAULT_JUDGE_MODEL}; should differ from both "
+             "GEMINI_MODEL and GEMINI_FALLBACK_MODEL)"
     )
     parser.add_argument(
         '--sleep', type=float, default=DEFAULT_SLEEP_BETWEEN_QUERIES,
@@ -611,6 +665,8 @@ async def main():
             gen = await run_generation(query, db, retriever, llm_provider)
             result['generation'] = gen
             result['judge'] = await judge_response(judge, query, gen['response'], gen['context_for_judge'])
+            gen['generator_model'] = generator_models().get(gen.get('provider'))
+            result['judge']['self_graded'] = gen['generator_model'] == judge_model
             if args.sleep > 0 and i < len(dataset) - 1:
                 await asyncio.sleep(args.sleep)
 

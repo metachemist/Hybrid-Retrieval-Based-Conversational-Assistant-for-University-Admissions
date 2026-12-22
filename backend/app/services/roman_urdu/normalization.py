@@ -2,9 +2,12 @@
 Roman Urdu Normalization Module
 
 Normalizes Roman Urdu text by:
-- Mapping character variations (aa→a, ee→e, oo→o)
-- Correcting common spelling variations
-- Standardizing common words
+- Undoing elongation (a letter repeated 3+ times: "kyaaa" -> "kyaa" -> "kya")
+- Correcting common spelling variations (SPELLING_VARIANTS)
+- Optionally translating known words to English (WORD_MAPPINGS)
+
+Doubled letters are never collapsed: they are ordinary spelling ("fee",
+"school", "zaroori").
 """
 import re
 
@@ -13,26 +16,47 @@ class RomanUrduNormalizer:
     """
     Normalizes Roman Urdu text to standard spelling.
     """
-    
-    # Character mapping for Roman Urdu vowel elongation patterns.
-    # IMPORTANT: these are only applied to words that are already identified
-    # as Roman Urdu via WORD_MAPPINGS — never applied to the full sentence —
-    # to avoid corrupting English words like "class", "main", "application".
-    CHARACTER_MAPPINGS = {
-        'aaa': 'a',
-        'eee': 'e',
-        'ooo': 'o',
-        'iii': 'i',
-        'uuu': 'u',
-        'aa': 'a',
-        'ee': 'e',
-        'oo': 'o',
+
+    # Misspellings and spelling variants -> one canonical spelling. Applied
+    # whatever use_translation says: this is spelling normalization, so the
+    # target stays in the language it was written in (kyaa -> kya, not
+    # "what"). Only unambiguous forms; never a real English word, because
+    # mixed queries run through here too.
+    SPELLING_VARIANTS = {
+        # English domain words, misspelt
+        'admisn': 'admission',
+        'admn': 'admission',
+        'addmission': 'admission',
+        'admisison': 'admission',
+        'documentz': 'documents',
+        'documnet': 'document',
+        'documnets': 'documents',
+        'fii': 'fee',
+        'fe': 'fee',
+        'forme': 'form',
+        'formm': 'form',
+        'dat': 'date',
+        'laast': 'last',
+        'digree': 'degree',
+        'cours': 'course',
+        'qualifiction': 'qualification',
+        'marit': 'merit',
+        'proces': 'process',
+        # Roman Urdu spelling variants
+        'kyaa': 'kya',
+        'kese': 'kaise',
+        'kesay': 'kaise',
+        'hy': 'hai',
+        'hein': 'hain',
+        'lekun': 'lekin',
+        'chaiye': 'chahiye',
+        'chiye': 'chahiye',
+        'zarori': 'zaroori',
+        'zaruri': 'zaroori',
     }
-    
-    # Word-level normalizations for Roman Urdu.
-    # Only unambiguous Roman Urdu words are mapped — common English words
-    # like "or", "to", "main", "par", "he" are deliberately excluded to
-    # avoid corrupting mixed-language queries.
+
+    # Roman Urdu -> English. Applied only with use_translation=True; the app
+    # runs without it (queries are never machine-translated before retrieval).
     WORD_MAPPINGS = {
         # University related
         'kull': 'university',
@@ -118,90 +142,39 @@ class RomanUrduNormalizer:
 
         # Spelling corrections (domain-specific)
         'digree': 'degree',
-        'programme': 'program',
         'cours': 'course',
         'qualifiction': 'qualification',
         'marit': 'merit',
         'proces': 'process',
     }
-    
+
+    # A letter repeated 3+ times is elongation ("kyaaa", "pleeease"); cut
+    # it to two, then let SPELLING_VARIANTS settle the canonical form. Doubled
+    # letters are left alone: they are ordinary spelling in both languages
+    # ("fee", "school", "zaroori") - collapsing them turned "fee" into "fe".
+    # Letters only: digit runs are real values ("Rs 1000", "2000s").
+    _ELONGATION = re.compile(r'([a-z])\1{2,}')
+
     def __init__(self, use_translation: bool = False):
         """
-        Initialize the normalizer.
-        
         Args:
-            use_translation: If True, translate Roman Urdu to English.
-                           If False, just normalize spelling.
+            use_translation: If True, also translate known Roman Urdu words to
+                English. If False (the app's setting), only normalize spelling.
         """
         self.use_translation = use_translation
-        self._compile_patterns()
-    
-    def _compile_patterns(self):
-        """Compile regex patterns for character mappings."""
-        self.char_pattern = re.compile(
-            r'(' + '|'.join(re.escape(k) for k in sorted(self.CHARACTER_MAPPINGS.keys(), key=len, reverse=True)) + r')',
-            re.IGNORECASE
-        )
-    
+
     def normalize(self, text: str) -> str:
-        """
-        Normalize Roman Urdu text.
-        
-        Args:
-            text: Input Roman Urdu text
-            
-        Returns:
-            Normalized text
+        """Lowercase, undo elongation, and canonicalize spelling word by word.
+
+        Punctuation and spacing are kept as they are.
         """
         if not text:
             return text
-        
-        # Convert to lowercase for processing
-        text = text.lower()
-        
-        # Apply character mappings
-        text = self._apply_character_mappings(text)
-        
-        # Apply word-level normalization
-        text = self._apply_word_mappings(text)
-        
-        return text
+        return re.sub(r'\w+', lambda m: self._normalize_word(m.group(0)), text.lower())
 
-    def _apply_character_mappings(self, text: str) -> str:
-        """Apply character-level mappings."""
-        return self.char_pattern.sub(
-            lambda m: self.CHARACTER_MAPPINGS.get(m.group(0).lower(), m.group(0)),
-            text
-        )
-    
-    def _apply_word_mappings(self, text: str) -> str:
-        """Apply word-level mappings.
-
-        Character mappings (vowel elongation) are only applied to words that
-        are already in WORD_MAPPINGS — never to arbitrary English words.
-        """
-        words = re.findall(r'\b\w+\b|\W+', text)
-        normalized_words = []
-
-        for word in words:
-            if re.match(r'\w+', word):
-                word_lower = word.lower()
-                if word_lower in self.WORD_MAPPINGS:
-                    # Known Roman Urdu word — apply character normalisation then translate
-                    char_normalized = self._apply_character_mappings(word_lower)
-                    normalized = self.WORD_MAPPINGS.get(char_normalized, char_normalized)
-                    if not self.use_translation:
-                        # Normalise spelling only, don't translate to English
-                        normalized = char_normalized
-                else:
-                    # Unknown word — apply character normalisation only if it
-                    # looks like an elongated Roman Urdu word (3+ repeated vowels)
-                    if re.search(r'(aa|ee|oo|aaa|eee|ooo)', word_lower):
-                        normalized = self._apply_character_mappings(word_lower)
-                    else:
-                        normalized = word
-                normalized_words.append(normalized)
-            else:
-                normalized_words.append(word)
-
-        return ''.join(normalized_words)
+    def _normalize_word(self, word: str) -> str:
+        word = self._ELONGATION.sub(r'\1\1', word)
+        word = self.SPELLING_VARIANTS.get(word, word)
+        if self.use_translation:
+            word = self.WORD_MAPPINGS.get(word, word)
+        return word

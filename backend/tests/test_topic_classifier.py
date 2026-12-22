@@ -27,3 +27,16 @@ class TestTopicClassifier:
     def test_normalized_roman_urdu_terms(self):
         # 'chahiye' / 'kaise' survive normalization and map to application
         assert classify("apply kaise karna hai") == "application"
+
+    def test_strong_keyword_beats_generic_one(self):
+        # "criteria" alone used to tie "merit" and win on list order
+        assert classify("what is the merit criteria for bs computer science") == "merit"
+
+    def test_scholarships_are_fees(self):
+        assert classify("what are the scholarships available") == "fees"
+
+    def test_roman_urdu_fee_question(self):
+        assert classify("fee kitni hai admission ki") == "fees"
+
+    def test_quota_is_application(self):
+        assert classify("sports quota mein kya reservation hai") == "application"

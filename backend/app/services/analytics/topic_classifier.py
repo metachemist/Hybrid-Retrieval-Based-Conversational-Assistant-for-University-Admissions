@@ -1,52 +1,102 @@
 """
 Keyword-based topic classifier for admission queries.
 
-Classifies against the normalized query so Roman Urdu terms already
-translated by the normalizer still match English keywords.
+Runs on the normalized query. Normalization fixes spelling only and never
+translates, so Roman Urdu cue words ("kitna", "kab", "kaise") are listed
+alongside the English ones.
+
+Each topic has strong keywords (weight 2), which on their own say what the
+question is about ("fee", "merit", "deadline"), and weak ones (weight 1),
+which are only hints ("when", "form", "bs"). A query goes to the topic with
+the highest total. Before weights, any keyword counted as much as any other,
+so in "merit criteria" the generic "criteria" tied with "merit" and the tie
+went to whichever topic was listed first.
 """
 import re
 
-TOPIC_KEYWORDS: dict[str, list[str]] = {
-    "eligibility": [
-        "eligible", "eligibility", "qualify", "qualification", "criteria",
-        "marks", "percentage", "inter", "intermediate", "matric", "matriculation",
-        "minimum", "required marks", "aggregate", "hssc", "ssc",
-    ],
-    "fees": [
-        "fee", "fees", "payment", "cost", "amount", "charges", "voucher",
-        "tuition", "prospectus fee", "kitna", "paisa", "rupee", "rs",
-    ],
-    "documents": [
-        "document", "documents", "certificate", "transcript", "photo",
-        "photograph", "attested", "original", "copy", "copies", "dmcs",
-        "domicile", "cnic", "docs", "kagaz", "papers",
-    ],
-    "deadlines": [
-        "deadline", "last date", "last day", "closing date", "schedule",
-        "closing", "when", "date", "kab", "expire", "submission date",
-    ],
-    "merit": [
-        "merit", "merit list", "result", "selected", "selection", "rank",
-        "position", "waiting list", "marit", "cut off",
-    ],
-    "programs": [
-        "program", "programme", "course", "department", "faculty", "bs",
-        "ms", "mba", "bba", "bsc", "msc", "degree", "digree", "field",
-        "subject", "discipline", "morning", "evening",
-    ],
-    "application": [
-        "apply", "application", "how to apply", "submit", "submission",
-        "form", "online", "process", "procedure", "registration",
-        "enroll", "enrollment", "chahiye", "kaise",
-    ],
+STRONG, WEAK = 2, 1
+
+# Order matters only for ties: earlier topics win. The specific topics come
+# before the broad catch-alls (application, programs) that weak words like
+# "apply" or "bs" pull queries towards.
+TOPIC_KEYWORDS: dict[str, dict[str, int]] = {
+    "fees": {
+        **dict.fromkeys([
+            "fee", "fees", "tuition", "voucher", "charges", "prospectus fee",
+            "scholarship", "scholarships", "zakat", "financial aid", "self finance",
+            "self financed", "self-finance", "self-financed",
+        ], STRONG),
+        **dict.fromkeys([
+            "payment", "cost", "amount", "kitna", "kitni", "kitne", "paisa",
+            "paise", "rupee", "rupees", "rs",
+        ], WEAK),
+    },
+    "merit": {
+        **dict.fromkeys([
+            "merit", "merit list", "cut off", "cutoff", "entry test", "aptitude test",
+            "waiting list",
+        ], STRONG),
+        **dict.fromkeys([
+            "result", "selected", "selection", "rank", "position", "test", "pattern",
+        ], WEAK),
+    },
+    "documents": {
+        **dict.fromkeys([
+            "document", "documents", "certificate", "certificates", "transcript",
+            "attested", "domicile", "cnic", "dmc", "dmcs", "docs", "kagaz",
+        ], STRONG),
+        **dict.fromkeys([
+            "photo", "photograph", "photographs", "original", "copy", "copies", "papers",
+        ], WEAK),
+    },
+    "deadlines": {
+        **dict.fromkeys([
+            "deadline", "last date", "last day", "closing date", "submission date",
+            "kab",
+        ], STRONG),
+        **dict.fromkeys([
+            "when", "date", "dates", "schedule", "closing", "expire", "timeline",
+        ], WEAK),
+    },
+    "eligibility": {
+        **dict.fromkeys([
+            "eligible", "eligibility", "qualify", "qualification", "qualifications",
+            "required marks", "minimum marks",
+        ], STRONG),
+        **dict.fromkeys([
+            "criteria", "requirement", "requirements", "marks", "percentage",
+            "inter", "intermediate", "matric", "matriculation", "minimum",
+            "aggregate", "hssc", "ssc", "o-level", "a-level", "o level", "a level",
+        ], WEAK),
+    },
+    "application": {
+        **dict.fromkeys([
+            "apply", "application", "how to apply", "registration", "quota",
+            "reserved", "reservation",
+        ], STRONG),
+        **dict.fromkeys([
+            "submit", "submission", "form", "online", "portal", "process",
+            "procedure", "enroll", "enrollment", "status", "chahiye", "kaise",
+        ], WEAK),
+    },
+    "programs": {
+        **dict.fromkeys([
+            "programs offered", "programmes offered", "discipline", "disciplines",
+        ], STRONG),
+        **dict.fromkeys([
+            "program", "programs", "programme", "programmes", "course", "courses",
+            "department", "departments", "faculty", "bs", "ms", "mba", "bba",
+            "bsc", "msc", "degree", "field", "subject", "morning", "evening",
+        ], WEAK),
+    },
 }
 
 
 # Whole-word / whole-phrase match, compiled once per keyword. Substring
 # matching mislabelled queries: "date" fired on "candi**date**", "rs" on
 # "cou**rs**es", "inter" on "**inter**net".
-_KEYWORD_PATTERNS: dict[str, list[re.Pattern]] = {
-    topic: [re.compile(r"\b" + re.escape(kw) + r"\b") for kw in keywords]
+_KEYWORD_PATTERNS: dict[str, list[tuple[re.Pattern, int]]] = {
+    topic: [(re.compile(r"\b" + re.escape(kw) + r"\b"), weight) for kw, weight in keywords.items()]
     for topic, keywords in TOPIC_KEYWORDS.items()
 }
 
@@ -56,10 +106,10 @@ def classify(query: str) -> str:
     Classify a query into one of the topic categories.
 
     Args:
-        query: Normalized query text (lowercase preferred)
+        query: Normalized query text
 
     Returns:
-        Topic name or "general" if no match found
+        Topic name, or "general" if no keyword matches
     """
     query_lower = query.lower()
 
@@ -67,7 +117,7 @@ def classify(query: str) -> str:
     best_score = 0
 
     for topic, patterns in _KEYWORD_PATTERNS.items():
-        score = sum(1 for pat in patterns if pat.search(query_lower))
+        score = sum(weight for pat, weight in patterns if pat.search(query_lower))
         if score > best_score:
             best_score = score
             best_topic = topic
