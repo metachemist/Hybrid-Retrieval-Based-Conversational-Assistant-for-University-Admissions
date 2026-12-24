@@ -34,9 +34,20 @@ should still be spot-checked by a human before quoting these numbers in
 the thesis.
 
 Usage:
-    python scripts/evaluate.py [--limit N] [--skip-generation]
+    python scripts/evaluate.py [--offset N] [--limit N] [--skip-generation]
                                [--judge-model MODEL] [--sleep SECONDS]
                                [--output path.json]
+    python scripts/evaluate.py --merge PART.json [PART.json ...] [--output path.json]
+
+Split runs (free-tier daily quota): run one batch per day, each written to
+its own eval_results_part_<start>-<end>.json, then merge them:
+    python scripts/evaluate.py --offset 0  --limit 20    # day 1: rows 1-20
+    python scripts/evaluate.py --offset 20 --limit 21    # day 2: rows 21-41
+    python scripts/evaluate.py --merge data/test-queries/eval_results_part_*.json
+
+Keys: answers and embeddings use GEMINI_API_KEY (or EVAL_GEMINI_API_KEY if
+set); the judge uses EVAL_JUDGE_GEMINI_API_KEY if set, so it can draw on a
+separate project's quota.
 """
 import argparse
 import asyncio
@@ -57,6 +68,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'backend'))
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), '..', 'backend', '.env'))
+
+# Evaluation runs make ~3 Gemini calls per query and can use up a free-tier
+# daily quota on their own. With EVAL_GEMINI_API_KEY set (a key from a
+# separate Google Cloud project - quota is per project, not per key), every
+# call this script makes, embeddings included, goes to that project instead
+# of the live site's. Must run before app settings are imported: an
+# environment variable takes precedence over backend/.env.
+API_KEY_SOURCE = 'GEMINI_API_KEY'
+if os.environ.get('EVAL_GEMINI_API_KEY'):
+    os.environ['GEMINI_API_KEY'] = os.environ['EVAL_GEMINI_API_KEY']
+    API_KEY_SOURCE = 'EVAL_GEMINI_API_KEY'
+
+# The judge can use its own key (EVAL_JUDGE_GEMINI_API_KEY, from a different
+# Google Cloud project) so judging and answer generation draw on separate
+# free-tier quotas. Without it the judge shares the generation key.
+JUDGE_API_KEY = os.environ.get('EVAL_JUDGE_GEMINI_API_KEY') or None
+JUDGE_KEY_SOURCE = 'EVAL_JUDGE_GEMINI_API_KEY' if JUDGE_API_KEY else API_KEY_SOURCE
 
 from app.core.database import SessionLocal
 from app.models import Document
@@ -291,8 +319,9 @@ class GeminiJudge:
     """
 
     def __init__(self, model: str):
-        if not settings.GEMINI_API_KEY:
-            raise RuntimeError("GEMINI_API_KEY is required for the LLM judge")
+        api_key = JUDGE_API_KEY or settings.GEMINI_API_KEY
+        if not api_key:
+            raise RuntimeError("EVAL_JUDGE_GEMINI_API_KEY or GEMINI_API_KEY is required for the LLM judge")
         if model in generator_models():
             print(
                 f"WARNING: judge model {model!r} is also a generator model; "
@@ -303,7 +332,7 @@ class GeminiJudge:
         from google.genai import types
         self.model = model
         self._client = genai.Client(
-            api_key=settings.GEMINI_API_KEY,
+            api_key=api_key,
             http_options=types.HttpOptions(timeout=60_000),
         )
         self._types = types
@@ -602,11 +631,73 @@ def print_summary(summary):
         print(f"  Roman Urdu Success > 70%:     {ur_success:.1%}  {'PASS' if ur_success > 0.7 else 'FAIL'}")
 
 
+def merge_parts(paths, output):
+    """Combine part files from batched runs (--offset/--limit) into one
+    report. No API calls: the summary is recomputed from the saved rows.
+
+    If two parts contain the same dataset row (e.g. a batch was rerun after
+    a quota failure), the part listed later wins.
+    """
+    rows, configs = {}, []
+    for path in paths:
+        with open(path, encoding='utf-8') as f:
+            part = json.load(f)
+        configs.append(part['config'])
+        for r in part['per_query']:
+            if 'dataset_index' not in r:
+                raise SystemExit(f"{path}: rows have no dataset_index (made before --offset existed); rerun that batch")
+            rows[r['dataset_index']] = r
+
+    per_query = [rows[i] for i in sorted(rows)]
+    total = configs[0]['dataset_rows_total']
+    missing = sorted(set(range(total)) - set(rows))
+    # Differing models or dataset sizes would make the merged numbers
+    # meaningless, so refuse rather than average them together.
+    for key in ('dataset_rows_total', 'embedding_model', 'generator_model', 'judge_model'):
+        values = {c.get(key) for c in configs}
+        if len(values) > 1:
+            raise SystemExit(f"Parts disagree on {key}: {sorted(map(str, values))}; not merging")
+
+    config = dict(configs[0])
+    config.update({
+        'date': sorted({c['date'] for c in configs}),
+        'dataset_rows': [1, total],
+        'queries_run': len(per_query),
+        'retrieval_scored_queries': sum(1 for r in per_query if r['relevant_documents']),
+        'generation_scored_queries': sum(1 for r in per_query if 'judge' in r),
+        'api_key_source': sorted({c.get('api_key_source') for c in configs}, key=str),
+        'judge_api_key_source': sorted({c.get('judge_api_key_source') for c in configs}, key=str),
+        'merged_from': [os.path.basename(p) for p in paths],
+        'missing_dataset_rows': [i + 1 for i in missing],
+    })
+    summary = summarize(per_query)
+    with open(output, 'w', encoding='utf-8') as f:
+        json.dump({'config': config, 'summary': summary, 'per_query': per_query}, f, indent=2, ensure_ascii=False)
+    print_summary(summary)
+    if missing:
+        print(f"\nWARNING: dataset rows not in any part: {[i + 1 for i in missing]}")
+    print(f"\nMerged {len(paths)} part(s), {len(per_query)} queries -> {output}")
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Evaluate retrieval + generation quality")
-    parser.add_argument('--limit', type=int, default=None, help="Only run the first N queries")
+    parser.add_argument('--limit', type=int, default=None, help="Only run N queries (from --offset)")
+    parser.add_argument(
+        '--offset', type=int, default=0,
+        help="Skip the first N dataset rows; with --limit, runs a batch (e.g. "
+             "--offset 20 --limit 20 for the second day of a split run)"
+    )
     parser.add_argument('--skip-generation', action='store_true', help="Retrieval metrics only (fast, no LLM calls)")
-    parser.add_argument('--output', default=DEFAULT_OUTPUT, help="Path to write detailed JSON results")
+    parser.add_argument(
+        '--output', default=None,
+        help=f"Path to write detailed JSON results (default: {os.path.relpath(DEFAULT_OUTPUT)}, "
+             "or eval_results_part_<start>-<end>.json next to it for a partial batch)"
+    )
+    parser.add_argument(
+        '--merge', nargs='+', metavar='PART_JSON', default=None,
+        help="Combine part files from batched runs into one report (no API "
+             "calls); writes --output, default the full results file"
+    )
     parser.add_argument(
         '--judge-model', default=None,
         help="Gemini model for the groundedness judge (default: EVAL_JUDGE_MODEL "
@@ -619,10 +710,23 @@ async def main():
     )
     args = parser.parse_args()
 
+    if args.merge:
+        merge_parts(args.merge, args.output or DEFAULT_OUTPUT)
+        return
+
     dataset = load_dataset(DATASET_PATH)
     total_dataset_rows = len(dataset)
-    if args.limit:
-        dataset = dataset[:args.limit]
+    if args.offset < 0 or args.offset >= total_dataset_rows:
+        parser.error(f"--offset must be between 0 and {total_dataset_rows - 1}")
+    start = args.offset
+    end = min(start + args.limit, total_dataset_rows) if args.limit else total_dataset_rows
+    dataset = dataset[start:end]
+    is_partial = (start, end) != (0, total_dataset_rows)
+    if args.output is None:
+        args.output = (
+            os.path.join(os.path.dirname(DEFAULT_OUTPUT), f'eval_results_part_{start + 1:02d}-{end:02d}.json')
+            if is_partial else DEFAULT_OUTPUT
+        )
 
     db = SessionLocal()
     retriever = HybridRetriever()
@@ -636,6 +740,9 @@ async def main():
         'embedding_dimension': settings.EMBEDDING_DIMENSION,
         'generator_model': settings.GEMINI_MODEL,
         'judge_model': judge_model,
+        'api_key_source': API_KEY_SOURCE,
+        'judge_api_key_source': JUDGE_KEY_SOURCE if not args.skip_generation else None,
+        'dataset_rows': [start + 1, end],
         'dataset': os.path.relpath(DATASET_PATH, os.path.join(os.path.dirname(__file__), '..')),
         'dataset_rows_total': total_dataset_rows,
         'queries_run': len(dataset),
@@ -649,9 +756,10 @@ async def main():
     per_query = []
     for i, row in enumerate(dataset):
         query = row['query'].strip()
-        print(f"[{i + 1}/{len(dataset)}] {query!r}")
+        print(f"[{i + 1}/{len(dataset)}] (row {start + i + 1}) {query!r}")
 
         result = {
+            'dataset_index': start + i,
             'query': query,
             'expected_language': row['expected_language'],
             'expected_topic': row['expected_topic'],
