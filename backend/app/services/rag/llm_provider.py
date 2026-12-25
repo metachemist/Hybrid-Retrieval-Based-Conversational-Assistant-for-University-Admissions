@@ -45,6 +45,19 @@ def _http_status(exc: Exception) -> Optional[int]:
     return val if isinstance(val, int) else None
 
 
+def _is_daily_quota(exc: Exception) -> bool:
+    """True for a 429 caused by a used-up *daily* quota.
+
+    Gemini names the quota that tripped in the error body, e.g.
+    "GenerateRequestsPerDayPerProjectPerModel-FreeTier". A daily quota only
+    resets at midnight Pacific, so retrying it with backoff just adds seconds
+    before the inevitable failover (it was most of a 27.9 s fallback answer
+    in evaluation). Per-minute quotas ("...PerMinute...") clear in seconds
+    and are still retried.
+    """
+    return "perday" in str(exc).lower()
+
+
 def _is_retryable(exc: Exception, retry_overloaded: bool = True) -> bool:
     """True for a rate-limit, a 5xx, or a network blip.
 
@@ -57,6 +70,8 @@ def _is_retryable(exc: Exception, retry_overloaded: bool = True) -> bool:
     status = _http_status(exc)
     if status is not None:
         if status == 503 and not retry_overloaded:
+            return False
+        if status == 429 and _is_daily_quota(exc):
             return False
         return status in _RETRYABLE_STATUS
     return isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError))

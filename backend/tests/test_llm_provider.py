@@ -5,7 +5,8 @@ from app.services.rag import llm_provider as lp
 
 
 class _ApiError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, message=""):
+        super().__init__(message)
         self.code = code
 
 
@@ -16,6 +17,18 @@ def test_overloaded_503_not_retried_when_failover_exists():
 
 def test_rate_limit_still_retried():
     assert lp._is_retryable(_ApiError(429), retry_overloaded=False) is True
+
+
+def test_daily_quota_429_fails_over_at_once():
+    # Shape of Gemini's error text when the free-tier daily quota is used up.
+    exc = _ApiError(429, "RESOURCE_EXHAUSTED ... quotaId: "
+                         "'GenerateRequestsPerDayPerProjectPerModel-FreeTier' ...")
+    assert lp._is_retryable(exc) is False
+
+
+def test_per_minute_429_still_retried():
+    exc = _ApiError(429, "quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'")
+    assert lp._is_retryable(exc) is True
 
 
 def test_client_error_never_retried():

@@ -12,8 +12,10 @@ Output dimensions below the native 3072 are returned un-normalised, so every
 vector is L2-normalised here. With unit vectors, cosine distance and dot
 product agree, which is what the HNSW `vector_cosine_ops` index expects.
 """
+from collections import OrderedDict
 from typing import List, Optional
 import logging
+import threading
 
 import numpy as np
 
@@ -32,6 +34,13 @@ _QUERY_TASK = "RETRIEVAL_QUERY"
 _QUERY_TIMEOUT_MS = 3_000
 _QUERY_MAX_ATTEMPTS = 3
 
+# Students ask the same few questions over and over ("fee kitni hai", "merit
+# list kab aayegi"), and each query embedding is a 0.5-1 s Gemini call. An
+# in-process LRU of recent query vectors skips that call for repeats. 768
+# floats x 512 entries is ~1.5 MB. Per process and lost on restart, which is
+# fine for a cache.
+_QUERY_CACHE_SIZE = 512
+
 
 def _l2_normalize(vec: np.ndarray) -> np.ndarray:
     """Scale a vector (or each row of a matrix) to unit L2 norm."""
@@ -49,6 +58,8 @@ class EmbeddingModel:
 
     def __init__(self):
         self._client = None
+        self._query_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
+        self._query_cache_lock = threading.Lock()
 
     def _get_client(self):
         if self._client is None:
@@ -105,7 +116,26 @@ class EmbeddingModel:
         """Embed a single search query (RETRIEVAL_QUERY task).
 
         Short per-attempt timeout with retries; see _QUERY_TIMEOUT_MS.
+        Repeated queries are served from an LRU cache; see _QUERY_CACHE_SIZE.
         """
+        # Whitespace-only differences map to one entry; case is kept, since
+        # the embedding is computed from the exact text.
+        key = " ".join(text.split())
+        with self._query_cache_lock:
+            cached = self._query_cache.get(key)
+            if cached is not None:
+                self._query_cache.move_to_end(key)
+                return cached.copy()
+
+        vector = self._embed_query_uncached(text)
+        with self._query_cache_lock:
+            self._query_cache[key] = vector
+            self._query_cache.move_to_end(key)
+            while len(self._query_cache) > _QUERY_CACHE_SIZE:
+                self._query_cache.popitem(last=False)
+        return vector.copy()
+
+    def _embed_query_uncached(self, text: str) -> np.ndarray:
         for attempt in range(_QUERY_MAX_ATTEMPTS):
             try:
                 return self._embed([text], _QUERY_TASK, timeout_ms=_QUERY_TIMEOUT_MS)[0]

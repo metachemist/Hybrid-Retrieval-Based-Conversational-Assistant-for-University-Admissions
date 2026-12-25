@@ -6,12 +6,17 @@ using Reciprocal Rank Fusion (RRF) for optimal retrieval.
 """
 import itertools
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Tuple, Dict, Optional
 from sqlalchemy import text, func
 from sqlalchemy.orm import Session, defer
 
 from app.models import Chunk
 from .embeddings import get_embedding_model
+
+# Runs query embeddings alongside the keyword search (see retrieve). Shared
+# and long-lived so each query does not pay for spawning a thread.
+_EMBED_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="query-embed")
 
 # Phrases signalling the query wants a count/enumeration across a whole
 # topic ("how many teachers", "list all departments") rather than a single
@@ -138,10 +143,17 @@ class HybridRetriever:
             return self._broad_search(query, db, top_k=BROAD_CHUNK_BUDGET)
 
         if use_hybrid:
-            # Get both keyword and semantic results
+            # The query embedding is a network call to Gemini (~0.5-1 s) and
+            # the keyword search is a database round trip; neither needs the
+            # other, so they overlap. Only the embedding goes to the worker
+            # thread - the Session is not thread-safe, so both SQL queries
+            # stay on this thread.
+            embedding_future = _EMBED_POOL.submit(self.embedding_model.encode_query, query)
             keyword_results = self._keyword_search(query, db, top_k=top_k * 2)
-            semantic_results = self._semantic_search(query, db, top_k=top_k * 2)
-            
+            semantic_results = self._semantic_search(
+                query, db, top_k=top_k * 2, query_embedding=embedding_future.result()
+            )
+
             # Fuse results using RRF
             fused_results = self._reciprocal_rank_fusion(
                 keyword_results,
@@ -265,10 +277,15 @@ class HybridRetriever:
         self,
         query: str,
         db: Session,
-        top_k: int = 40
+        top_k: int = 40,
+        query_embedding=None,
     ) -> List[Tuple[Chunk, float]]:
-        """Perform semantic vector similarity search using pgvector cosine distance."""
-        query_embedding = self.embedding_model.encode_query(query)
+        """Perform semantic vector similarity search using pgvector cosine distance.
+
+        `query_embedding` lets the caller compute the embedding concurrently
+        with other work; it is computed here when not given."""
+        if query_embedding is None:
+            query_embedding = self.embedding_model.encode_query(query)
 
         distance = Chunk.embedding.cosine_distance(query_embedding)
         results = db.query(Chunk, distance.label('distance')).options(

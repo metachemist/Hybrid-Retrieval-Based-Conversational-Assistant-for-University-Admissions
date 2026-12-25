@@ -32,3 +32,34 @@ def test_query_embedding_gives_up_after_max_attempts():
     with pytest.raises(TimeoutError):
         model.encode_query("fee")
     assert len(calls) == emb._QUERY_MAX_ATTEMPTS
+
+
+def test_repeated_query_served_from_cache():
+    model, calls = _model_failing(times=0)
+    first = model.encode_query("fee kitni hai")
+    second = model.encode_query("  fee   kitni hai ")  # whitespace-only difference
+    assert len(calls) == 1
+    np.testing.assert_array_equal(first, second)
+    second[0] = 99  # callers get a copy; the cached vector is untouched
+    assert model.encode_query("fee kitni hai")[0] == 1
+
+
+def test_query_cache_evicts_least_recently_used(monkeypatch):
+    monkeypatch.setattr(emb, "_QUERY_CACHE_SIZE", 2)
+    model, calls = _model_failing(times=0)
+    model.encode_query("a")
+    model.encode_query("b")
+    model.encode_query("a")  # refresh "a"
+    model.encode_query("c")  # evicts "b"
+    assert len(calls) == 3
+    model.encode_query("a")
+    assert len(calls) == 3
+    model.encode_query("b")
+    assert len(calls) == 4
+
+
+def test_failed_query_embedding_is_not_cached():
+    model, calls = _model_failing(times=emb._QUERY_MAX_ATTEMPTS)
+    with pytest.raises(TimeoutError):
+        model.encode_query("fee")
+    assert model.encode_query("fee").shape == (3,)
