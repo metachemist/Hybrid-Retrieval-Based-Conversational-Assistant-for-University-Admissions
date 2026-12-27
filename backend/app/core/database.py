@@ -4,6 +4,7 @@ Requires PostgreSQL with the pgvector extension.
 """
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
+
 from .config import settings
 
 DATABASE_URL = settings.DATABASE_URL
@@ -38,6 +39,6 @@ def get_db():
 
 def init_db():
     """Initialize database tables."""
-    from ..models import Document, Chunk, QueryLog  # noqa: F401 - registers tables for create_all
+    from ..models import Chunk, Document, QueryLog  # noqa: F401 - registers tables for create_all
     Base.metadata.create_all(bind=engine)
     print("✓ Database initialized")

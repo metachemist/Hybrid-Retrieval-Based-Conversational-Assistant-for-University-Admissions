@@ -12,10 +12,9 @@ Output dimensions below the native 3072 are returned un-normalised, so every
 vector is L2-normalised here. With unit vectors, cosine distance and dot
 product agree, which is what the HNSW `vector_cosine_ops` index expects.
 """
-from collections import OrderedDict
-from typing import List, Optional
 import logging
 import threading
+from collections import OrderedDict
 
 import numpy as np
 
@@ -58,7 +57,7 @@ class EmbeddingModel:
 
     def __init__(self):
         self._client = None
-        self._query_cache: "OrderedDict[str, np.ndarray]" = OrderedDict()
+        self._query_cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._query_cache_lock = threading.Lock()
 
     def _get_client(self):
@@ -73,10 +72,10 @@ class EmbeddingModel:
 
     def _embed(
         self,
-        texts: List[str],
+        texts: list[str],
         task_type: str,
         batch_size: int = 100,
-        timeout_ms: Optional[int] = None,
+        timeout_ms: int | None = None,
     ) -> np.ndarray:
         """Embed a list of texts for the given task type, batching API calls."""
         from google.genai import types
@@ -88,7 +87,7 @@ class EmbeddingModel:
             http_options=types.HttpOptions(timeout=timeout_ms) if timeout_ms else None,
         )
 
-        vectors: List[List[float]] = []
+        vectors: list[list[float]] = []
         for i in range(0, len(texts), batch_size):
             batch = texts[i:i + batch_size]
             resp = client.models.embed_content(
@@ -104,7 +103,7 @@ class EmbeddingModel:
     # Public interface
     # ------------------------------------------------------------------
 
-    def encode(self, texts: List[str], batch_size: int = 100, show_progress: bool = False) -> np.ndarray:
+    def encode(self, texts: list[str], batch_size: int = 100, show_progress: bool = False) -> np.ndarray:
         """Embed document/chunk text (RETRIEVAL_DOCUMENT task)."""
         logger.debug("Embedding %d documents via %s", len(texts), settings.EMBEDDING_MODEL)
         embeddings = self._embed(texts, _DOC_TASK, batch_size)
@@ -149,7 +148,7 @@ class EmbeddingModel:
 
 
 # Singleton
-_embedding_model: Optional[EmbeddingModel] = None
+_embedding_model: EmbeddingModel | None = None
 
 
 def get_embedding_model() -> EmbeddingModel:

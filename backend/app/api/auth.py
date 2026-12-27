@@ -1,22 +1,22 @@
 """
 Authentication API Endpoints — register, login, me, forgot/reset password.
 """
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr
-from typing import Optional
-import uuid
+import logging
 import secrets
 import smtplib
-import logging
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+import uuid
 from datetime import datetime, timedelta
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
-from ..core.database import get_db
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, EmailStr
+from sqlalchemy.orm import Session
+
 from ..core.config import settings
-from ..core.ratelimit import limiter, AUTH_RATE_LIMIT
-from ..core.security import hash_password, verify_password, create_access_token, require_auth
+from ..core.database import get_db
+from ..core.ratelimit import AUTH_RATE_LIMIT, limiter
+from ..core.security import create_access_token, hash_password, require_auth, verify_password
 from ..models import User
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,7 @@ router = APIRouter()
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
-    admin_key: Optional[str] = None
+    admin_key: str | None = None
 
 
 class LoginRequest(BaseModel):

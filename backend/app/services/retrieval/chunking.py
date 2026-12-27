@@ -6,9 +6,8 @@ Implements hybrid chunking strategy:
 - Fixed-size fallback with overlap
 - Special handling for tables and lists
 """
-from typing import List, Dict
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 
 @dataclass
@@ -20,25 +19,25 @@ class Chunk:
     page_end: int
     chunk_type: str  # 'text', 'table', 'list'
     chunk_order: int
-    metadata: Dict
+    metadata: dict
 
 
 class DocumentChunker:
     """
     Chunk documents for embedding and retrieval.
-    
+
     Strategy:
     1. Respect section boundaries when possible
     2. Split long sections into fixed-size chunks with overlap
     3. Keep tables intact when possible
     4. Track metadata for citations
     """
-    
+
     # Default chunk settings
     DEFAULT_CHUNK_SIZE = 512  # tokens (approximate)
     DEFAULT_OVERLAP = 50  # tokens
     MIN_CHUNK_SIZE = 100  # Minimum meaningful chunk
-    
+
     def __init__(
         self,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
@@ -47,7 +46,7 @@ class DocumentChunker:
     ):
         """
         Initialize the chunker.
-        
+
         Args:
             chunk_size: Target chunk size in tokens (approximate)
             overlap: Overlap between consecutive chunks
@@ -56,7 +55,7 @@ class DocumentChunker:
         self.chunk_size = chunk_size
         self.overlap = overlap
         self.min_chunk_size = min_chunk_size
-    
+
     # Markdown-style table row, e.g. "| Department | Fee |" or "|---|---|"
     TABLE_ROW_RE = re.compile(r'^\s*\|.*\|\s*$')
     TABLE_SEPARATOR_RE = re.compile(r'^\s*\|[\s:\-|]+\|\s*$')
@@ -75,7 +74,7 @@ class DocumentChunker:
         page_start: int = 0,
         page_end: int = 0,
         chunk_type: str = "text"
-    ) -> List[Chunk]:
+    ) -> list[Chunk]:
         """
         Chunk a text into smaller pieces.
 
@@ -129,7 +128,7 @@ class DocumentChunker:
 
         return self._prepend_section_context(chunks, section_header)
 
-    def _prepend_section_context(self, chunks: List[Chunk], section_header: str) -> List[Chunk]:
+    def _prepend_section_context(self, chunks: list[Chunk], section_header: str) -> list[Chunk]:
         """
         Prepend the section header into each chunk's actual content (not just
         its metadata), so a chunk deep inside a section - e.g. a faculty
@@ -146,7 +145,7 @@ class DocumentChunker:
                 chunk.content = f"{header}\n\n{chunk.content}"
         return chunks
 
-    def _detect_table_runs(self, lines: List[str]):
+    def _detect_table_runs(self, lines: list[str]):
         """Find (start, end) index ranges of consecutive markdown table rows."""
         runs = []
         i, n = 0, len(lines)
@@ -167,12 +166,12 @@ class DocumentChunker:
 
     def _chunk_table_rows(
         self,
-        table_lines: List[str],
+        table_lines: list[str],
         section_header: str,
         page_start: int,
         page_end: int,
         start_order: int
-    ) -> List[Chunk]:
+    ) -> list[Chunk]:
         """One chunk per data row, with the header row repeated for context."""
         header_lines = []
         data_lines = []
@@ -191,7 +190,7 @@ class DocumentChunker:
             # No "|---|---|" separator found; assume the first row is the header.
             header_lines, data_lines = table_lines[:1], table_lines[1:]
 
-        header_text = "\n".join(l for l in header_lines if l.strip()).strip()
+        header_text = "\n".join(line for line in header_lines if line.strip()).strip()
 
         chunks = []
         for row in data_lines:
@@ -217,7 +216,7 @@ class DocumentChunker:
         page_end: int = 0,
         chunk_type: str = "text",
         start_order: int = 0
-    ) -> List[Chunk]:
+    ) -> list[Chunk]:
         """Chunk non-tabular text: single chunk if short, else split with overlap."""
         if not text or not text.strip():
             return []
@@ -238,7 +237,7 @@ class DocumentChunker:
         return self._chunk_with_overlap(
             text, section_header, page_start, page_end, chunk_type, start_order
         )
-    
+
     def _chunk_with_overlap(
         self,
         text: str,
@@ -247,7 +246,7 @@ class DocumentChunker:
         page_end: int,
         chunk_type: str,
         start_order: int = 0
-    ) -> List[Chunk]:
+    ) -> list[Chunk]:
         """Split text into chunks with overlap."""
         chunks = []
 
@@ -257,10 +256,10 @@ class DocumentChunker:
         current_chunk = []
         current_length = 0
         chunk_order = start_order
-        
+
         for paragraph in paragraphs:
             paragraph_length = len(paragraph) // 4  # Token estimate
-            
+
             # If single paragraph is too long, split it
             if paragraph_length > self.chunk_size:
                 # Save current chunk if any
@@ -278,14 +277,14 @@ class DocumentChunker:
                     chunk_order += 1
                     current_chunk = []
                     current_length = 0
-                
+
                 # Split long paragraph
                 sub_chunks = self._split_long_paragraph(
                     paragraph, section_header, page_start, page_end, chunk_type, chunk_order
                 )
                 chunks.extend(sub_chunks)
                 chunk_order += len(sub_chunks)
-            
+
             # Check if adding this paragraph exceeds chunk size
             elif current_length + paragraph_length > self.chunk_size:
                 # Save current chunk
@@ -301,21 +300,21 @@ class DocumentChunker:
                         metadata={}
                     ))
                     chunk_order += 1
-                    
+
                     # Create overlap from end of current chunk
                     current_chunk = self._create_overlap(current_chunk)
                     current_length = sum(len(p) // 4 for p in current_chunk)
                 else:
                     current_chunk = []
                     current_length = 0
-                
+
                 current_chunk.append(paragraph)
                 current_length += paragraph_length
-            
+
             else:
                 current_chunk.append(paragraph)
                 current_length += paragraph_length
-        
+
         # Don't forget the last chunk
         if current_chunk:
             chunk_text = "\n\n".join(current_chunk)
@@ -328,19 +327,19 @@ class DocumentChunker:
                 chunk_order=chunk_order,
                 metadata={}
             ))
-        
+
         return chunks
-    
-    def _split_paragraphs(self, text: str) -> List[str]:
+
+    def _split_paragraphs(self, text: str) -> list[str]:
         """Split text into paragraphs."""
         # Split by double newlines
         paragraphs = re.split(r'\n\s*\n', text)
-        
+
         # Filter empty paragraphs
         paragraphs = [p.strip() for p in paragraphs if p.strip()]
-        
+
         return paragraphs
-    
+
     def _split_long_paragraph(
         self,
         paragraph: str,
@@ -349,10 +348,10 @@ class DocumentChunker:
         page_end: int,
         chunk_type: str,
         start_order: int
-    ) -> List[Chunk]:
+    ) -> list[Chunk]:
         """Split a long paragraph into smaller chunks."""
         chunks = []
-        
+
         # Try splitting by sentences first
         sentences = re.split(r'(?<=[.!?])\s+', paragraph)
 
@@ -361,7 +360,7 @@ class DocumentChunker:
             current_chunk = []
             current_length = 0
 
-            def flush(pieces: List[str]):
+            def flush(pieces: list[str]):
                 """Append a sentence-grouped chunk, hard-splitting it first if
                 a single sentence (e.g. an unpunctuated block of text) made it
                 exceed the target size on its own."""
@@ -422,7 +421,7 @@ class DocumentChunker:
         page_end: int,
         chunk_type: str,
         start_order: int
-    ) -> List['Chunk']:
+    ) -> list['Chunk']:
         """Split text into fixed-size chunks, breaking at word boundaries where possible."""
         chunks = []
         start_idx = 0
@@ -453,16 +452,16 @@ class DocumentChunker:
             start_idx = end_idx
 
         return chunks
-    
-    def _create_overlap(self, paragraphs: List[str]) -> List[str]:
+
+    def _create_overlap(self, paragraphs: list[str]) -> list[str]:
         """Create overlap from end of paragraphs."""
         if not paragraphs:
             return []
-        
+
         # Keep last few paragraphs that fit in overlap size
         overlap_paragraphs = []
         current_length = 0
-        
+
         for paragraph in reversed(paragraphs):
             paragraph_length = len(paragraph) // 4
             if current_length + paragraph_length <= self.overlap:
@@ -470,5 +469,5 @@ class DocumentChunker:
                 current_length += paragraph_length
             else:
                 break
-        
+
         return overlap_paragraphs if overlap_paragraphs else [paragraphs[-1]]

@@ -2,7 +2,6 @@
 JWT authentication utilities and FastAPI dependencies.
 """
 from datetime import datetime, timedelta
-from typing import Optional
 
 import bcrypt
 from fastapi import Depends, HTTPException, status
@@ -10,8 +9,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
-from .config import settings
 from ..core.database import get_db
+from .config import settings
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -54,7 +53,7 @@ def create_access_token(data: dict) -> str:
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
 
 
-def _decode_token(token: str) -> Optional[dict]:
+def _decode_token(token: str) -> dict | None:
     try:
         return jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
     except JWTError:
@@ -66,7 +65,7 @@ def _decode_token(token: str) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 
 def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
     """
@@ -89,7 +88,7 @@ def get_current_user(
 
 
 def require_auth(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
     """Raises 401 if no valid token is provided."""
@@ -104,7 +103,7 @@ def require_auth(
 
 
 def require_admin(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
     """Raises 401 if not authenticated, 403 if not admin."""

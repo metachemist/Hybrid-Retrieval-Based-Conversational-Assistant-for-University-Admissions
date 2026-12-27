@@ -3,10 +3,11 @@ Admin API Endpoints — analytics dashboard data and user management.
 
 All routes require admin role.
 """
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, case, distinct
-from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import case, distinct, func
+from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import require_admin

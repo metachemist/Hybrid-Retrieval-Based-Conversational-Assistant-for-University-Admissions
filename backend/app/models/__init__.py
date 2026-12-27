@@ -4,13 +4,12 @@ Requires PostgreSQL with the pgvector extension.
 """
 import uuid
 from datetime import datetime
-from sqlalchemy import (
-    Column, String, Integer, DateTime, ForeignKey,
-    Text, Boolean, Computed, Index
-)
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import Boolean, Column, Computed, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import relationship
-from pgvector.sqlalchemy import Vector
+
 from ..core.database import Base
 
 EMBEDDING_DIMENSION = 768  # google gemini-embedding-001 (output_dimensionality=768)
@@ -35,27 +34,27 @@ class User(Base):
 
 class Document(Base):
     """Model for storing admission document metadata."""
-    
+
     __tablename__ = "documents"
-    
+
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     title = Column(String(500), nullable=False)
     year = Column(Integer, nullable=True)
     source_path = Column(String(500), nullable=True)
     ingested_at = Column(DateTime, default=datetime.utcnow)
-    
+
     # Relationship to chunks
     chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
-    
+
     def __repr__(self):
         return f"<Document(id={self.id}, title='{self.title}')>"
 
 
 class Chunk(Base):
     """Model for storing document chunks with embeddings."""
-    
+
     __tablename__ = "chunks"
-    
+
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     doc_id = Column(String(36), ForeignKey("documents.id"), nullable=False)
     content = Column(Text, nullable=False)
@@ -99,9 +98,9 @@ class Chunk(Base):
 
 class QueryLog(Base):
     """Model for logging user queries for analytics."""
-    
+
     __tablename__ = "query_logs"
-    
+
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     query_text = Column(Text, nullable=False)
     detected_language = Column(String(20), nullable=True)
@@ -114,6 +113,6 @@ class QueryLog(Base):
     topic = Column(String(50), nullable=True)
     user_id = Column(String(36), ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
-    
+
     def __repr__(self):
         return f"<QueryLog(id={self.id}, query='{self.query_text[:50]}...')>"

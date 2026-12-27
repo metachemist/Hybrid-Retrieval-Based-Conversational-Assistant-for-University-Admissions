@@ -2,10 +2,9 @@
 Configuration settings for the admission chatbot backend.
 Loads environment variables and provides type-safe configuration.
 """
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import Optional
-
 
 # Placeholder values shipped in .env.example. The app refuses to start with any
 # of these still in place unless DEBUG is on, so a misconfigured production
@@ -37,8 +36,8 @@ class Settings(BaseSettings):
     # LLM Providers. GEMINI_API_KEY drives both retrieval embeddings and answer
     # generation. OPENAI_API_KEY is optional — set it only to keep OpenAI as a
     # generation fallback.
-    OPENAI_API_KEY: Optional[str] = None
-    GEMINI_API_KEY: Optional[str] = None
+    OPENAI_API_KEY: str | None = None
+    GEMINI_API_KEY: str | None = None
 
     # LLM Settings
     LLM_TEMPERATURE: float = 0.3
@@ -79,7 +78,7 @@ class Settings(BaseSettings):
     RRF_WEIGHT_SEMANTIC: float = 0.5
 
     # Caching
-    REDIS_URL: Optional[str] = "redis://localhost:6379"
+    REDIS_URL: str | None = "redis://localhost:6379"
     CACHE_TTL_SECONDS: int = 86400  # 24 hours
 
     # Rate Limiting
@@ -93,14 +92,14 @@ class Settings(BaseSettings):
 
     # Password reset
     FRONTEND_URL: str = "http://localhost:3000"
-    SMTP_HOST: Optional[str] = None
+    SMTP_HOST: str | None = None
     SMTP_PORT: int = 587
-    SMTP_USER: Optional[str] = None
-    SMTP_PASSWORD: Optional[str] = None
-    SMTP_FROM: Optional[str] = None
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_FROM: str | None = None
 
     # Monitoring
-    SENTRY_DSN: Optional[str] = None
+    SENTRY_DSN: str | None = None
 
     # CORS
     CORS_ORIGINS: list = ["http://localhost:3000", "http://localhost:8080"]

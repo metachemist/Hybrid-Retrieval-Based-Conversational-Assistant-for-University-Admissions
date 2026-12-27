@@ -3,7 +3,6 @@ RAG Prompt Builder
 
 Constructs prompts for the LLM with retrieved context and citation instructions.
 """
-from typing import List, Dict
 from dataclasses import dataclass
 
 from app.models import Chunk
@@ -17,7 +16,7 @@ class Citation:
     page_start: int
     page_end: int
     chunk_index: int
-    
+
     def format(self) -> str:
         """Format citation for display."""
         pages = f"p. {self.page_start}"
@@ -29,7 +28,7 @@ class Citation:
 class RAGPromptBuilder:
     """
     Builds prompts for RAG-based answer generation.
-    
+
     Features:
     - Context assembly from retrieved chunks
     - Citation tracking
@@ -76,10 +75,10 @@ Remember: Your responses must be grounded in the provided documents."""
     def build(
         self,
         query: str,
-        chunks: List[Chunk],
-        documents: Dict[str, str],  # chunk_id -> document_title
+        chunks: list[Chunk],
+        documents: dict[str, str],  # chunk_id -> document_title
         language: str = "en"
-    ) -> tuple[str, List[Citation]]:
+    ) -> tuple[str, list[Citation]]:
         """
         Build a RAG prompt with context and citations.
 
@@ -96,10 +95,10 @@ Remember: Your responses must be grounded in the provided documents."""
         # Build context from chunks
         context_parts = []
         citations = []
-        
+
         for i, chunk in enumerate(chunks):
             doc_title = documents.get(str(chunk.doc_id), "Unknown Document")
-            
+
             citation = Citation(
                 document_title=doc_title,
                 section_header=chunk.section_header or "N/A",
@@ -108,15 +107,15 @@ Remember: Your responses must be grounded in the provided documents."""
                 chunk_index=i + 1
             )
             citations.append(citation)
-            
+
             context_parts.append(
                 f"[{i + 1}] {chunk.content}\n"
                 f"    Source: {doc_title}, Section: {chunk.section_header or 'N/A'}, "
                 f"Pages: {chunk.page_start or '?'}-{chunk.page_end or '?'}"
             )
-        
+
         context = "\n\n".join(context_parts)
-        
+
         # Build language-specific instructions
         if language == "ur":
             lang_instruction = "Respond in Roman Urdu (Urdu written in Latin script)."
@@ -127,7 +126,7 @@ Remember: Your responses must be grounded in the provided documents."""
             )
         else:
             lang_instruction = "Respond in English."
-        
+
         # Build the prompt
         prompt = f"""{context}
 
@@ -137,17 +136,17 @@ User Query: {query}
 {lang_instruction}
 Remember to cite your sources using [1], [2], etc.
 """
-        
+
         return prompt, citations
 
 
 def create_rag_prompt(
     query: str,
-    chunks: List[Chunk],
-    documents: Dict[str, str],
+    chunks: list[Chunk],
+    documents: dict[str, str],
     max_chunks: int = 5,
     language: str = "en"
-) -> tuple[str, str, List[Citation]]:
+) -> tuple[str, str, list[Citation]]:
     """
     Build a complete RAG prompt: system prompt, user prompt and citations.
 

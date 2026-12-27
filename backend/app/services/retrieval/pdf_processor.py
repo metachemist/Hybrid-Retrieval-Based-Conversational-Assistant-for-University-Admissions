@@ -4,10 +4,10 @@ PDF Processor Module
 Extracts text and metadata from PDF documents using PyMuPDF.
 Handles admission prospectus and policy documents.
 """
-import fitz  # PyMuPDF
-from typing import List, Dict, Optional, Tuple
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
+
+import fitz  # PyMuPDF
 
 
 @dataclass
@@ -18,14 +18,14 @@ class ExtractedSection:
     page_start: int
     page_end: int
     chunk_type: str  # 'text', 'table', 'list'
-    metadata: Dict
+    metadata: dict
 
 
 @dataclass
 class PDFMetadata:
     """Metadata extracted from a PDF document."""
     title: str
-    year: Optional[int]
+    year: int | None
     total_pages: int
     source_path: str
 
@@ -33,14 +33,14 @@ class PDFMetadata:
 class PDFProcessor:
     """
     Process PDF documents for the admission chatbot.
-    
+
     Features:
     - Text extraction with page preservation
     - Section detection based on headings
     - Table extraction
     - Noise removal (headers, footers, page numbers)
     """
-    
+
     # Patterns for detecting section headers, in priority order (see
     # _detect_section_header - a pattern earlier in this list wins even if it
     # matches a later line, so specific headers must precede generic ones).
@@ -64,7 +64,7 @@ class PDFProcessor:
                               # broadest pattern and would otherwise shadow
                               # more specific matches above.
     ]
-    
+
     # Patterns for noise to remove
     NOISE_PATTERNS = [
         r'^Page\s+\d+\s*$',
@@ -74,7 +74,7 @@ class PDFProcessor:
         r'^www\.uok\.edu\.pk\s*$',  # Website URLs in footer
         r'^\d{4}\s*$',  # Year in footer
     ]
-    
+
     def __init__(self):
         self.header_regex = [
             re.compile(pattern, re.MULTILINE | re.IGNORECASE)
@@ -84,22 +84,22 @@ class PDFProcessor:
             re.compile(pattern, re.MULTILINE | re.IGNORECASE)
             for pattern in self.NOISE_PATTERNS
         ]
-    
-    def extract(self, file_path: str) -> Tuple[str, PDFMetadata]:
+
+    def extract(self, file_path: str) -> tuple[str, PDFMetadata]:
         """
         Extract text and metadata from a PDF file.
-        
+
         Args:
             file_path: Path to the PDF file
-            
+
         Returns:
             Tuple of (full_text, metadata)
         """
         doc = fitz.open(file_path)
-        
+
         # Extract metadata
         metadata = self._extract_metadata(doc, file_path)
-        
+
         # Extract text page by page
         pages_text = []
         for page_num in range(len(doc)):
@@ -107,13 +107,13 @@ class PDFProcessor:
             text = page.get_text("text")
             cleaned_text = self._clean_page(text, page_num)
             pages_text.append(cleaned_text)
-        
+
         doc.close()
-        
+
         full_text = "\n\n".join(pages_text)
         return full_text, metadata
-    
-    def extract_with_sections(self, file_path: str) -> List[ExtractedSection]:
+
+    def extract_with_sections(self, file_path: str) -> list[ExtractedSection]:
         """
         Extract text organized by sections.
 
@@ -173,32 +173,32 @@ class PDFProcessor:
 
         doc.close()
         return sections
-    
+
     def _extract_metadata(self, doc: fitz.Document, file_path: str) -> PDFMetadata:
         """Extract metadata from PDF."""
         # Try to get title from PDF metadata
         meta = doc.metadata
         title = meta.get("title", "")
-        
+
         # If no title, infer from filename
         if not title:
             import os
             title = os.path.splitext(os.path.basename(file_path))[0]
-        
+
         # Try to extract year from title or content
         year = self._extract_year(title)
         if not year and len(doc) > 0:
             first_page_text = doc[0].get_text("text")
             year = self._extract_year(first_page_text)
-        
+
         return PDFMetadata(
             title=title,
             year=year,
             total_pages=len(doc),
             source_path=file_path
         )
-    
-    def _extract_year(self, text: str) -> Optional[int]:
+
+    def _extract_year(self, text: str) -> int | None:
         """Extract year from text."""
         # Each tuple: (pattern, group_index_with_the_year)
         patterns = [
@@ -213,28 +213,28 @@ class PDFProcessor:
                 return int(match.group(group))
 
         return None
-    
+
     def _clean_page(self, text: str, page_num: int) -> str:
         """Clean extracted text by removing noise."""
         lines = text.split("\n")
         cleaned_lines = []
-        
+
         for line in lines:
             line = line.strip()
-            
+
             # Skip noise patterns
             is_noise = False
             for pattern in self.noise_regex:
                 if pattern.search(line):
                     is_noise = True
                     break
-            
+
             if not is_noise and line:
                 cleaned_lines.append(line)
-        
+
         return "\n".join(cleaned_lines)
-    
-    def _detect_section_header(self, text: str) -> Optional[str]:
+
+    def _detect_section_header(self, text: str) -> str | None:
         """
         Detect if text contains a section header.
 

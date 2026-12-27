@@ -7,11 +7,12 @@ using Reciprocal Rank Fusion (RRF) for optimal retrieval.
 import itertools
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import List, Tuple, Dict, Optional
-from sqlalchemy import text, func
+
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, defer
 
 from app.models import Chunk
+
 from .embeddings import get_embedding_model
 
 # Runs query embeddings alongside the keyword search (see retrieve). Shared
@@ -85,12 +86,12 @@ def is_aggregation_query(query: str) -> bool:
 class HybridRetriever:
     """
     Hybrid retrieval combining keyword and semantic search.
-    
+
     Uses Reciprocal Rank Fusion (RRF) to merge results from:
     1. PostgreSQL full-text search (keyword/BM25-style)
     2. Vector similarity search (semantic)
     """
-    
+
     def __init__(
         self,
         top_k: int = 20,
@@ -100,7 +101,7 @@ class HybridRetriever:
     ):
         """
         Initialize the hybrid retriever.
-        
+
         Args:
             top_k: Number of results to return after fusion
             rrf_k: RRF constant (higher = more weight to rank position)
@@ -112,15 +113,15 @@ class HybridRetriever:
         self.keyword_weight = keyword_weight
         self.semantic_weight = semantic_weight
         self.embedding_model = get_embedding_model()
-    
+
     def retrieve(
         self,
         query: str,
         db: Session,
-        top_k: Optional[int] = None,
+        top_k: int | None = None,
         use_hybrid: bool = True,
         broad: bool = False
-    ) -> List[Tuple[Chunk, float, Dict]]:
+    ) -> list[tuple[Chunk, float, dict]]:
         """
         Retrieve relevant chunks for a query.
 
@@ -167,15 +168,15 @@ class HybridRetriever:
                 (chunk, score, {"source": "semantic", "rank": i + 1})
                 for i, (chunk, score) in enumerate(semantic_results)
             ]
-        
+
         return fused_results
-    
+
     def _broad_search(
         self,
         query: str,
         db: Session,
         top_k: int
-    ) -> List[Tuple[Chunk, float, Dict]]:
+    ) -> list[tuple[Chunk, float, dict]]:
         """
         Recall-oriented retrieval for count/enumeration questions.
 
@@ -234,7 +235,7 @@ class HybridRetriever:
         query: str,
         db: Session,
         top_k: int = 40
-    ) -> List[Tuple[Chunk, float]]:
+    ) -> list[tuple[Chunk, float]]:
         """
         Perform keyword-based full-text search using PostgreSQL FTS.
 
@@ -279,7 +280,7 @@ class HybridRetriever:
         db: Session,
         top_k: int = 40,
         query_embedding=None,
-    ) -> List[Tuple[Chunk, float]]:
+    ) -> list[tuple[Chunk, float]]:
         """Perform semantic vector similarity search using pgvector cosine distance.
 
         `query_embedding` lets the caller compute the embedding concurrently
@@ -298,36 +299,36 @@ class HybridRetriever:
         ).order_by(distance).limit(top_k).all()
 
         return [(chunk, 1.0 - float(dist)) for chunk, dist in results]
-    
+
     def _reciprocal_rank_fusion(
         self,
-        keyword_results: List[Tuple[Chunk, float]],
-        semantic_results: List[Tuple[Chunk, float]],
+        keyword_results: list[tuple[Chunk, float]],
+        semantic_results: list[tuple[Chunk, float]],
         top_k: int
-    ) -> List[Tuple[Chunk, float, Dict]]:
+    ) -> list[tuple[Chunk, float, dict]]:
         """
         Fuse results from keyword and semantic search using RRF.
-        
+
         RRF Formula: score = sum(1 / (k + rank)) for each result
-        
+
         Args:
             keyword_results: Results from keyword search
             semantic_results: Results from semantic search
             top_k: Number of final results to return
-            
+
         Returns:
             Fused and re-ranked results with metadata
         """
         # Track scores and ranks for each chunk
-        chunk_scores: Dict[str, float] = {}
-        chunk_metadata: Dict[str, Dict] = {}
-        chunk_map: Dict[str, Chunk] = {}
-        
+        chunk_scores: dict[str, float] = {}
+        chunk_metadata: dict[str, dict] = {}
+        chunk_map: dict[str, Chunk] = {}
+
         # Score keyword results
         for rank, (chunk, score) in enumerate(keyword_results):
             chunk_id = str(chunk.id)
             rrf_score = 1.0 / (self.rrf_k + rank + 1)
-            
+
             if chunk_id not in chunk_scores:
                 chunk_scores[chunk_id] = 0
                 chunk_metadata[chunk_id] = {
@@ -336,15 +337,15 @@ class HybridRetriever:
                     "source": "hybrid"
                 }
                 chunk_map[chunk_id] = chunk
-            
+
             chunk_scores[chunk_id] += self.keyword_weight * rrf_score
             chunk_metadata[chunk_id]["rrf_score"] = chunk_scores[chunk_id]
-        
+
         # Score semantic results
         for rank, (chunk, score) in enumerate(semantic_results):
             chunk_id = str(chunk.id)
             rrf_score = 1.0 / (self.rrf_k + rank + 1)
-            
+
             if chunk_id not in chunk_scores:
                 chunk_scores[chunk_id] = 0
                 chunk_metadata[chunk_id] = {
@@ -356,17 +357,17 @@ class HybridRetriever:
             else:
                 chunk_metadata[chunk_id]["semantic_rank"] = rank + 1
                 chunk_metadata[chunk_id]["semantic_score"] = score
-            
+
             chunk_scores[chunk_id] += self.semantic_weight * rrf_score
             chunk_metadata[chunk_id]["rrf_score"] = chunk_scores[chunk_id]
-        
+
         # Sort by fused score
         sorted_chunks = sorted(
             chunk_scores.items(),
             key=lambda x: x[1],
             reverse=True
         )[:top_k]
-        
+
         # Build final results
         final_results = []
         for final_rank, (chunk_id, score) in enumerate(sorted_chunks):
@@ -374,9 +375,9 @@ class HybridRetriever:
             metadata = chunk_metadata[chunk_id]
             metadata["final_rank"] = final_rank + 1
             metadata["final_score"] = score
-            
+
             final_results.append((chunk, score, metadata))
-        
+
         return final_results
 
 

@@ -11,6 +11,7 @@ from slowapi.util import get_remote_address
 
 from .config import settings
 
+
 # Trust the platform's forwarded-for header so the limiter keys on the real
 # client IP rather than the Render/Vercel proxy that fronts every request.
 def _client_ip(request):

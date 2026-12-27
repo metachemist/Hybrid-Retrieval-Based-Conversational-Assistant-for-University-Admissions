@@ -7,11 +7,11 @@ Supports:
 - OpenAI GPT (optional fallback — only active when OPENAI_API_KEY is set)
 """
 import asyncio
+import logging
 import random
 import time
-from typing import Optional, List, Dict, AsyncGenerator
 from abc import ABC, abstractmethod
-import logging
+from collections.abc import AsyncGenerator
 
 from app.core.config import settings
 
@@ -33,7 +33,7 @@ class EmptyCompletionError(RuntimeError):
     fallback chain moves on instead of surfacing a blank answer."""
 
 
-def _http_status(exc: Exception) -> Optional[int]:
+def _http_status(exc: Exception) -> int | None:
     """Best-effort HTTP status for an SDK exception, or None for a
     transport-level failure that never received a response."""
     for attr in ("code", "status_code", "status"):
@@ -103,7 +103,7 @@ def _describe_empty(payload) -> str:
 
 class LLMProviderBase(ABC):
     """Base class for LLM providers."""
-    
+
     @abstractmethod
     async def generate(
         self,
@@ -114,7 +114,7 @@ class LLMProviderBase(ABC):
     ) -> str:
         """Generate a response."""
         pass
-    
+
     @abstractmethod
     async def generate_stream(
         self,
@@ -125,13 +125,13 @@ class LLMProviderBase(ABC):
     ) -> AsyncGenerator[str, None]:
         """Generate a streaming response."""
         pass
-    
+
     @property
     @abstractmethod
     def name(self) -> str:
         """Provider name."""
         pass
-    
+
     @property
     @abstractmethod
     def is_available(self) -> bool:
@@ -151,7 +151,7 @@ class GeminiProvider(LLMProviderBase):
     blank answer.
     """
 
-    def __init__(self, model: Optional[str] = None, name: str = "gemini"):
+    def __init__(self, model: str | None = None, name: str = "gemini"):
         self.model = model or settings.GEMINI_MODEL
         self._name = name
         self._client = None
@@ -278,18 +278,18 @@ class GeminiProvider(LLMProviderBase):
 
 class OpenAIProvider(LLMProviderBase):
     """OpenAI GPT provider."""
-    
+
     def __init__(self):
         self._client = None
-    
+
     @property
     def name(self) -> str:
         return "openai"
-    
+
     @property
     def is_available(self) -> bool:
         return bool(settings.OPENAI_API_KEY)
-    
+
     def _get_client(self):
         if self._client is None:
             import openai
@@ -305,7 +305,7 @@ class OpenAIProvider(LLMProviderBase):
                 max_retries=1,
             )
         return self._client
-    
+
     async def generate(
         self,
         prompt: str,
@@ -314,7 +314,7 @@ class OpenAIProvider(LLMProviderBase):
         max_tokens: int = 1024
     ) -> str:
         client = self._get_client()
-        
+
         response = await client.chat.completions.create(
             model=settings.OPENAI_MODEL,
             messages=[
@@ -324,9 +324,9 @@ class OpenAIProvider(LLMProviderBase):
             temperature=temperature,
             max_tokens=max_tokens
         )
-        
+
         return response.choices[0].message.content
-    
+
     async def generate_stream(
         self,
         prompt: str,
@@ -335,7 +335,7 @@ class OpenAIProvider(LLMProviderBase):
         max_tokens: int = 1024
     ) -> AsyncGenerator[str, None]:
         client = self._get_client()
-        
+
         stream = await client.chat.completions.create(
             model=settings.OPENAI_MODEL,
             messages=[
@@ -346,7 +346,7 @@ class OpenAIProvider(LLMProviderBase):
             max_tokens=max_tokens,
             stream=True
         )
-        
+
         async for chunk in stream:
             if chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
@@ -375,7 +375,7 @@ class LLMProvider:
     _circuit_breaker_cooldown = 30.0
 
     def __init__(self):
-        providers: List[LLMProviderBase] = [
+        providers: list[LLMProviderBase] = [
             GeminiProvider(),  # primary (free tier)
         ]
         # A second Gemini model in its own quota bucket and behind its own
@@ -387,7 +387,7 @@ class LLMProvider:
             providers.append(GeminiProvider(model=fallback_model, name="gemini-fallback"))
         providers.append(OpenAIProvider())  # optional; skipped without OPENAI_API_KEY
 
-        self.providers: List[LLMProviderBase] = providers
+        self.providers: list[LLMProviderBase] = providers
         # A provider with another configured one after it fails over on an
         # overloaded 503 instead of retrying it; the last one keeps retrying,
         # since there is nothing left to fall back to.
@@ -395,8 +395,8 @@ class LLMProvider:
         for p in available[:-1]:
             if isinstance(p, GeminiProvider):
                 p.retry_overloaded = False
-        self._failure_counts: Dict[str, int] = {p.name: 0 for p in self.providers}
-        self._last_failure_at: Dict[str, float] = {p.name: 0.0 for p in self.providers}
+        self._failure_counts: dict[str, int] = {p.name: 0 for p in self.providers}
+        self._last_failure_at: dict[str, float] = {p.name: 0.0 for p in self.providers}
 
     def _is_tripped(self, provider_name: str) -> bool:
         """True if the provider's breaker is open and still within its cooldown."""
@@ -407,7 +407,7 @@ class LLMProvider:
             return False
         return True
 
-    def _get_available_provider(self) -> Optional[LLMProviderBase]:
+    def _get_available_provider(self) -> LLMProviderBase | None:
         """Get the first available provider whose breaker is not open."""
         for provider in self.providers:
             if provider.is_available and not self._is_tripped(provider.name):
@@ -425,13 +425,13 @@ class LLMProvider:
             self._circuit_breaker_threshold + 1
         )
         self._last_failure_at[provider_name] = time.monotonic()
-    
+
     async def generate(
         self,
         prompt: str,
         system_prompt: str = "",
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        temperature: float | None = None,
+        max_tokens: int | None = None
     ) -> str:
         """Generate a response with automatic fallback."""
         text, _ = await self.generate_with_provider(
@@ -443,8 +443,8 @@ class LLMProvider:
         self,
         prompt: str,
         system_prompt: str = "",
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        temperature: float | None = None,
+        max_tokens: int | None = None
     ) -> tuple[str, str]:
         """
         Generate a response with automatic fallback, reporting which provider
@@ -465,17 +465,17 @@ class LLMProvider:
         """
         temperature = temperature or settings.LLM_TEMPERATURE
         max_tokens = max_tokens or settings.LLM_MAX_TOKENS
-        
+
         last_error = None
-        
+
         for provider in self.providers:
             if not provider.is_available:
                 continue
-            
+
             if self._is_tripped(provider.name):
                 logger.warning(f"Skipping {provider.name} due to repeated failures")
                 continue
-            
+
             try:
                 response = await provider.generate(
                     prompt,
@@ -486,23 +486,23 @@ class LLMProvider:
                 self._record_success(provider.name)
                 logger.info(f"Successfully generated response using {provider.name}")
                 return response, provider.name
-            
+
             except Exception as e:
                 logger.error(f"Error with {provider.name}: {e}")
                 self._record_failure(provider.name)
                 last_error = e
-        
+
         # All providers failed
         if last_error:
             raise last_error
         raise RuntimeError("No LLM providers available")
-    
+
     async def generate_stream(
         self,
         prompt: str,
         system_prompt: str = "",
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        temperature: float | None = None,
+        max_tokens: int | None = None
     ) -> AsyncGenerator[str, None]:
         """
         Generate a streaming response with automatic fallback.
@@ -522,8 +522,8 @@ class LLMProvider:
         self,
         prompt: str,
         system_prompt: str = "",
-        temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        temperature: float | None = None,
+        max_tokens: int | None = None
     ) -> AsyncGenerator[tuple[str, str], None]:
         """
         Stream a response with fallback, tagging each chunk with its provider.
@@ -581,7 +581,7 @@ class LLMProvider:
         if last_error:
             raise last_error
         raise RuntimeError("No LLM providers available")
-    
+
     def get_current_provider(self) -> str:
         """Name of the provider that would be tried first, before any call."""
         provider = self._get_available_provider()

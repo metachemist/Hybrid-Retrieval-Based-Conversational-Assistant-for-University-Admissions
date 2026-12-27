@@ -3,22 +3,22 @@ Documents API Endpoints
 
 Handles document upload, ingestion, and management.
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
-from sqlalchemy import func
-from sqlalchemy.orm import Session
-from pydantic import BaseModel, ConfigDict
-from typing import List, Optional
-from datetime import datetime
 import os
 import uuid
+from datetime import datetime
 
-from ..core.database import get_db
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
 from ..core.config import settings
+from ..core.database import get_db
 from ..core.security import require_admin
-from ..models import Document, Chunk
-from ..services.retrieval.pdf_processor import PDFProcessor
+from ..models import Chunk, Document
 from ..services.retrieval.chunking import DocumentChunker
 from ..services.retrieval.embeddings import get_embedding_model
+from ..services.retrieval.pdf_processor import PDFProcessor
 
 router = APIRouter()
 
@@ -27,7 +27,7 @@ class DocumentInfo(BaseModel):
     """Document information response."""
     id: str
     title: str
-    year: Optional[int]
+    year: int | None
     total_pages: int
     chunk_count: int
     ingested_at: datetime
@@ -49,20 +49,20 @@ class IngestionStatus(BaseModel):
     status: str  # processing, completed, failed
     progress: int  # 0-100
     chunks_processed: int
-    error: Optional[str] = None
+    error: str | None = None
 
 
 @router.post("/documents/upload", response_model=IngestResponse)
 async def upload_document(
     file: UploadFile = File(...),
-    title: Optional[str] = Form(None),
-    year: Optional[int] = Form(None),
+    title: str | None = Form(None),
+    year: int | None = Form(None),
     db: Session = Depends(get_db),
     _=Depends(require_admin),
 ):
     """
     Upload and ingest a PDF document.
-    
+
     Process:
     1. Save uploaded file
     2. Extract text using PyMuPDF
@@ -73,7 +73,7 @@ async def upload_document(
     # Validate file type
     if not file.filename.lower().endswith('.pdf'):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
-    
+
     # Create data directory if not exists
     data_dir = os.path.abspath(settings.UPLOAD_DIR)
     os.makedirs(data_dir, exist_ok=True)
@@ -81,23 +81,23 @@ async def upload_document(
     # Save file
     file_id = str(uuid.uuid4())
     file_path = os.path.join(data_dir, f"{file_id}_{file.filename}")
-    
+
     try:
         with open(file_path, "wb") as f:
             content = await file.read()
             f.write(content)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {str(e)}")
-    
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {str(e)}") from e
+
     # Process document
     try:
         # Extract text and metadata
         processor = PDFProcessor()
         full_text, metadata = processor.extract(file_path)
-        
+
         # Use provided title or extract from document
         doc_title = title or metadata.title
-        
+
         # Create document record
         document = Document(
             title=doc_title,
@@ -108,12 +108,12 @@ async def upload_document(
         db.add(document)
         db.commit()
         db.refresh(document)
-        
+
         # Chunk the document
         sections = processor.extract_with_sections(file_path)
         chunker = DocumentChunker()
         all_chunks = []
-        
+
         for section in sections:
             chunks = chunker.chunk_text(
                 text=section.content,
@@ -123,7 +123,7 @@ async def upload_document(
                 chunk_type=section.chunk_type
             )
             all_chunks.extend(chunks)
-        
+
         # Generate embeddings (batched, RETRIEVAL_DOCUMENT task) and store chunks
         embedding_model = get_embedding_model()
         embeddings = embedding_model.encode([c.content for c in all_chunks])
@@ -141,24 +141,24 @@ async def upload_document(
                 chunk_order=i
             )
             chunks_to_store.append(chunk_record)
-        
+
         # Bulk insert chunks
         db.bulk_save_objects(chunks_to_store)
         db.commit()
-        
+
         return IngestResponse(
             document_id=str(document.id),
             title=document.title,
             chunks_created=len(chunks_to_store),
             status="completed"
         )
-        
+
     except Exception as e:
         db.rollback()
         # Clean up file
         if os.path.exists(file_path):
             os.remove(file_path)
-        raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}") from e
 
 
 def _documents_with_counts(db: Session):
@@ -188,7 +188,7 @@ def _document_info(document: Document, chunk_count: int) -> DocumentInfo:
 # The reads below are sync `def` on purpose: their database calls block, and in
 # an `async def` they would stall every other request, chat streams included.
 
-@router.get("/documents", response_model=List[DocumentInfo])
+@router.get("/documents", response_model=list[DocumentInfo])
 def list_documents(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
@@ -240,21 +240,21 @@ async def delete_document(
 ):
     """
     Delete a document and all its chunks.
-    
+
     Note: This doesn't delete the original PDF file.
     """
     document = db.query(Document).filter(Document.id == document_id).first()
-    
+
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
-    
+
     # Delete chunks (cascade should handle this, but being explicit)
     db.query(Chunk).filter(Chunk.doc_id == document_id).delete()
-    
+
     # Delete document
     db.delete(document)
     db.commit()
-    
+
     return {"status": "deleted", "document_id": document_id}
 
 
@@ -266,30 +266,30 @@ async def reindex_document(
 ):
     """
     Re-index a document (re-process chunks and embeddings).
-    
+
     Useful when:
     - Embedding model is updated
     - Chunking strategy changes
     - Document needs refresh
     """
     document = db.query(Document).filter(Document.id == document_id).first()
-    
+
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
-    
+
     if not document.source_path or not os.path.exists(document.source_path):
         raise HTTPException(status_code=400, detail="Source file not found")
-    
+
     try:
         # Delete existing chunks
         db.query(Chunk).filter(Chunk.doc_id == document_id).delete()
-        
+
         # Re-process document
         processor = PDFProcessor()
         sections = processor.extract_with_sections(document.source_path)
         chunker = DocumentChunker()
         embedding_model = get_embedding_model()
-        
+
         all_chunks = []
         for section in sections:
             all_chunks.extend(chunker.chunk_text(
@@ -317,9 +317,9 @@ async def reindex_document(
 
         db.bulk_save_objects(chunks_to_store)
         db.commit()
-        
+
         return {"status": "completed", "chunks_reindexed": len(chunks_to_store)}
 
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Re-indexing failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Re-indexing failed: {str(e)}") from e

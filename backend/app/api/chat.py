@@ -3,31 +3,33 @@ Chat API Endpoints
 
 Handles user queries with RAG-based response generation.
 """
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import Optional, List, Dict
-from dataclasses import dataclass
-import anyio
-import anyio.to_thread
-import time
 import json
 import logging
+import time
+from dataclasses import dataclass
 
-from ..core.database import get_db, SessionLocal
-from ..core.config import settings
+import anyio
+import anyio.to_thread
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
 from ..core import cache
-from ..core.ratelimit import limiter, CHAT_RATE_LIMIT
+from ..core.config import settings
+from ..core.database import SessionLocal, get_db
+from ..core.ratelimit import CHAT_RATE_LIMIT, limiter
 from ..core.security import get_current_user
 from ..models import QueryLog
-from ..services.roman_urdu import LanguageDetector, RomanUrduNormalizer
-from ..services.retrieval.hybrid_retriever import (
-    get_retriever, is_aggregation_query, BROAD_CHUNK_BUDGET,
-)
+from ..services.analytics.topic_classifier import classify as classify_topic
 from ..services.rag.llm_provider import get_llm_provider
 from ..services.rag.prompt import create_rag_prompt
-from ..services.analytics.topic_classifier import classify as classify_topic
+from ..services.retrieval.hybrid_retriever import (
+    BROAD_CHUNK_BUDGET,
+    get_retriever,
+    is_aggregation_query,
+)
+from ..services.roman_urdu import LanguageDetector, RomanUrduNormalizer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -39,14 +41,14 @@ class ChatRequest(BaseModel):
     # Retrieval pulls top_k*2 from each of the keyword and semantic arms, and
     # the prompt builder then keeps only max_chunks (10). At 25 this fetched
     # ~100 full chunk bodies from Neon to discard 90% of them.
-    top_k: Optional[int] = 10
-    use_hybrid: Optional[bool] = True
+    top_k: int | None = 10
+    use_hybrid: bool | None = True
 
 
 class ChatResponse(BaseModel):
     """Response model for chat endpoint."""
     response: str
-    citations: List[Dict]
+    citations: list[dict]
     latency_ms: int
     llm_provider: str
     cache_hit: bool = False
@@ -74,15 +76,15 @@ class _RagContext:
     language: str
     normalized_query: str
     is_broad: bool
-    chunks: List
-    citations: List
+    chunks: list
+    citations: list
     system_prompt: str
     user_prompt: str
-    retrieval_scores: Dict[str, float]
+    retrieval_scores: dict[str, float]
     max_tokens: int
 
 
-def _build_rag_context(query: str, db: Session, chat_request: "ChatRequest") -> Optional[_RagContext]:
+def _build_rag_context(query: str, db: Session, chat_request: "ChatRequest") -> _RagContext | None:
     """
     Detect language, retrieve chunks and build the prompt for a query.
 
@@ -153,7 +155,7 @@ def _build_rag_context(query: str, db: Session, chat_request: "ChatRequest") -> 
     )
 
 
-def _excerpt_fallback(chunks: List) -> str:
+def _excerpt_fallback(chunks: list) -> str:
     """Answer text assembled straight from the retrieved chunks, for when
     generation fails but retrieval succeeded. Shared by /chat and /chat/stream
     so the degraded answer reads the same on both paths."""
@@ -169,7 +171,7 @@ def _excerpt_fallback(chunks: List) -> str:
     return "\n".join(lines)
 
 
-def _format_citations(citations: List, chunks: List) -> List[Dict]:
+def _format_citations(citations: list, chunks: list) -> list[dict]:
     """Attach a content preview to each citation the prompt builder produced."""
     out = []
     for citation in citations:
@@ -321,7 +323,7 @@ def chat(
         logger.error(f"Generation failed, returning raw excerpts: {e}")
         response_text = _excerpt_fallback(ctx.chunks)
         provider_name = "fallback"
-    
+
     # Step 7: Format citations
     citation_list = _format_citations(ctx.citations, ctx.chunks)
 
@@ -392,7 +394,7 @@ async def chat_stream(
     start_time = time.time()
     user_id = current_user.id if current_user else None
 
-    def event(data: Dict) -> str:
+    def event(data: dict) -> str:
         return f"data: {json.dumps(data)}\n\n"
 
     # Replay a cached answer as a single token event rather than re-streaming

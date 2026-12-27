@@ -5,8 +5,8 @@ Detects whether a query is in English, Roman Urdu, or code-mixed.
 Uses langdetect for a baseline reading, then custom Roman Urdu marker rules.
 """
 import re
-from typing import Tuple
-from langdetect import detect, DetectorFactory
+
+from langdetect import DetectorFactory, detect
 from langdetect.lang_detect_exception import LangDetectException
 
 # Set seed for reproducibility
@@ -20,7 +20,7 @@ class LanguageDetector:
     - Roman Urdu (ur)
     - Code-mixed (mixed)
     """
-    
+
     # Roman Urdu specific patterns
     ROMAN_URDU_PATTERNS = [
         r'\b(kya|kaise|kahan|kab|kyun|kaun)\b',  # Question words
@@ -29,7 +29,7 @@ class LanguageDetector:
         r'\b(aur|lekin|par|ya|toh|phir)\b',  # Conjunctions
         r'\b(admission|fee|document|form|date|last)\b.*\b(chahiye|hoga|hai|tha)\b',  # Common patterns
     ]
-    
+
     # Tokens that are unambiguously Roman Urdu — function words, pronouns,
     # postpositions and common verb forms. Words that collide with ordinary
     # English ("the", "he", "or", "to", "par", "is", "us", "main", "so", "in")
@@ -79,20 +79,20 @@ class LanguageDetector:
     # making up at least this share of the query still mark it as mixed.
     MIXED_MIN_HITS = 2
     MIXED_MIN_RATIO = 0.15
-    
+
     def __init__(self):
         self.roman_urdu_regex = [
-            re.compile(pattern, re.IGNORECASE) 
+            re.compile(pattern, re.IGNORECASE)
             for pattern in self.ROMAN_URDU_PATTERNS
         ]
-    
-    def detect(self, text: str) -> Tuple[str, float]:
+
+    def detect(self, text: str) -> tuple[str, float]:
         """
         Detect the language of the input text.
-        
+
         Args:
             text: Input text to analyze
-            
+
         Returns:
             Tuple of (language_code, confidence)
             - 'ur': Roman Urdu

@@ -9,7 +9,6 @@ does not add latency to every subsequent request.
 import hashlib
 import json
 import logging
-from typing import Optional
 
 from .config import settings
 
@@ -51,7 +50,7 @@ def make_key(query: str, top_k: int, use_hybrid: bool) -> str:
     return "chat:" + hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
-def get_cached(key: str) -> Optional[dict]:
+def get_cached(key: str) -> dict | None:
     client = _client()
     if client is None:
         return None
@@ -68,7 +67,7 @@ def get_cached(key: str) -> Optional[dict]:
         return None
 
 
-def set_cached(key: str, value: dict, ttl: Optional[int] = None) -> None:
+def set_cached(key: str, value: dict, ttl: int | None = None) -> None:
     client = _client()
     if client is None:
         return

@@ -9,11 +9,11 @@ import base64
 import logging
 import os
 import re
-from typing import List, Optional, Tuple
 
 from openai import OpenAI
 
 from app.core.config import settings
+
 from .pdf_processor import ExtractedSection, PDFMetadata
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ class ImageProcessor:
             self._client = OpenAI(api_key=settings.OPENAI_API_KEY, timeout=30.0)
         return self._client
 
-    def extract(self, file_path: str) -> Tuple[str, PDFMetadata]:
+    def extract(self, file_path: str) -> tuple[str, PDFMetadata]:
         """Extract text and metadata from an image file."""
         text = self._transcribe(file_path)
 
@@ -59,7 +59,7 @@ class ImageProcessor:
         )
         return text, metadata
 
-    def extract_with_sections(self, file_path: str) -> List[ExtractedSection]:
+    def extract_with_sections(self, file_path: str) -> list[ExtractedSection]:
         """Extract text as a single section (images have no page/section structure)."""
         text = self._transcribe(file_path)
         if not text.strip():
@@ -112,6 +112,6 @@ class ImageProcessor:
         self._transcription_cache[file_path] = text
         return text
 
-    def _extract_year(self, text: str) -> Optional[int]:
+    def _extract_year(self, text: str) -> int | None:
         match = re.search(r'((19|20)\d{2})', text)
         return int(match.group(1)) if match else None
