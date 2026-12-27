@@ -3,6 +3,9 @@
 @tailwind utilities;
 
 /* ─── Base ─────────────────────────────────────────────── */
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; } /* nav links glide to their section */
+}
 body {
   background-color: #fafafa; /* neutral-50 */
   color: #171717; /* neutral-900 */
@@ -42,7 +45,7 @@ body {
 }
 
 /* ─── Scrollbar ─────────────────────────────────────────── */
-::-webkit-scrollbar          { width: 4px; height: 4px; }
+::-webkit-scrollbar          { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track    { background: transparent; }
 ::-webkit-scrollbar-thumb    { background: #d4d4d4; border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: #a3a3a3; }
@@ -101,10 +104,9 @@ body {
 /* ─── Scroll reveal ──────────────────────────────────────── */
 .reveal {
   opacity: 0;
-  transform: translateY(22px);
-  transition: opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
+  transform: translateY(14px);
+  transition: opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+              transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .reveal.is-visible {
   opacity: 1;
@@ -165,7 +167,8 @@ body {
 /* ─── Reduced motion ─────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .reveal { opacity: 1; transform: none; transition: none; }
-  .animate-in-up, .animate-in-down, .animate-in-pop, .animate-float { animation: none; }
+  .animate-in-up, .animate-in-down, .animate-in-pop, .animate-float,
+  .message-enter, .gradient-text { animation: none; }
 }
 
 /* ─── Smooth focus ──────────────────────────────────────── */

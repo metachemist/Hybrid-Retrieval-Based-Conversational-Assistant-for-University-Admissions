@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
+import { useAnimationLoop } from '@/lib/useAnimationLoop'
 
 const SCRAMBLE_CHARS = '!<>-_\\/[]{}=+*^?01#'
 
@@ -44,76 +45,88 @@ function tokenColors(text: string): string[] {
   return colors
 }
 
+const randomGlyph = () => SCRAMBLE_CHARS[Math.floor(Math.random() * SCRAMBLE_CHARS.length)]
+
+/** How long a finished snippet stays readable before the next one starts. */
+const HOLD_MS = 3500
+
 interface CharState {
   target: string
+  node: Text
   revealAt: number
-  revealed: boolean
-  /** while now < glitchUntil, show a scrambled glyph even though revealed —
-   *  keeps the block visibly "alive" instead of sitting static between rewrites. */
+  /** while now < glitchUntil, show a scrambled glyph even though revealed,
+   *  which keeps the block visibly "alive" between rewrites. */
   glitchUntil: number
 }
 
 /**
- * Code-editor-style block whose text continuously rewrites itself — each
+ * Code-editor-style block whose text continuously rewrites itself: each
  * character scrambles through random glyphs on its own randomized delay
- * before locking into place (rather than the block fading as a whole), and
- * a steady trickle of already-settled characters keep re-glitching so
- * there's never a dead, fully-static moment between snippets.
+ * before locking into place, and a steady trickle of settled characters
+ * re-glitch so it never sits fully static.
+ *
+ * Writes to the DOM directly, touching only the characters that changed.
+ * Holding this in React state re-rendered ~200 spans twenty times a second.
  */
 export default function ScrambleCodeBlock({ className = '' }: { className?: string }) {
-  const [display, setDisplay] = useState<string[]>([])
-  const [colors, setColors] = useState<string[]>([])
-  const rafRef = useRef(0)
+  const ref = useRef<HTMLPreElement>(null)
+  const state = useRef({ chars: [] as CharState[], start: 0, end: 0, index: -1 })
 
-  useEffect(() => {
-    const state = { chars: [] as CharState[], snippetStart: 0, snippetIndex: -1 }
+  function loadSnippet(pre: HTMLPreElement, now: number) {
+    const s = state.current
+    s.index = (s.index + 1) % SNIPPETS.length
+    s.start = now
+    const target = SNIPPETS[s.index]
+    const colors = tokenColors(target)
 
-    function loadSnippet(now: number) {
-      state.snippetIndex = (state.snippetIndex + 1) % SNIPPETS.length
-      const target = SNIPPETS[state.snippetIndex]
-      state.snippetStart = now
-      state.chars = target.split('').map((ch, i) => ({
-        target: ch,
-        revealAt: /\s/.test(ch) ? 0 : i * 8 + Math.random() * 250,
-        revealed: /\s/.test(ch),
-        glitchUntil: 0,
-      }))
-      setColors(tokenColors(target))
-    }
+    s.chars = target.split('').map((ch, i) => ({
+      target: ch,
+      node: document.createTextNode(ch),
+      revealAt: /\s/.test(ch) ? 0 : i * 8 + Math.random() * 250,
+      glitchUntil: 0,
+    }))
+    s.end = Math.max(...s.chars.map(c => c.revealAt)) + HOLD_MS
 
-    let lastTick = 0
-    function tick(now: number) {
-      rafRef.current = requestAnimationFrame(tick)
-      if (state.chars.length === 0) loadSnippet(now)
+    pre.replaceChildren(
+      ...s.chars.map((c, i) => {
+        const span = document.createElement('span')
+        span.style.color = colors[i]
+        span.append(c.node)
+        return span
+      })
+    )
+  }
 
-      const elapsed = now - state.snippetStart
-      const maxReveal = state.chars.reduce((m, c) => Math.max(m, c.revealAt), 0)
-      // Short buffer only — the glitch trickle below keeps things moving
-      // in between, so this never reads as a frozen pause.
-      if (elapsed > maxReveal + 900) loadSnippet(now)
+  useAnimationLoop(
+    ref,
+    now => {
+      const pre = ref.current
+      if (!pre) return
+      const s = state.current
 
-      if (now - lastTick < 50) return
-      lastTick = now
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        loadSnippet(pre, now)
+        return
+      }
+      if (s.index < 0 || now - s.start > s.end) loadSnippet(pre, now)
 
-      setDisplay(state.chars.map(c => {
-        if (!c.revealed && elapsed >= c.revealAt) c.revealed = true
-        if (c.target === '\n') return c.target
-        if (!c.revealed) return SCRAMBLE_CHARS[Math.floor(Math.random() * SCRAMBLE_CHARS.length)]
-        if (now < c.glitchUntil) return SCRAMBLE_CHARS[Math.floor(Math.random() * SCRAMBLE_CHARS.length)]
-        if (c.target !== ' ' && Math.random() < 0.0025) c.glitchUntil = now + 120 + Math.random() * 200
-        return c.target
-      }))
-    }
-
-    rafRef.current = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(rafRef.current)
-  }, [])
+      const elapsed = now - s.start
+      for (const c of s.chars) {
+        if (/\s/.test(c.target)) continue
+        const settled = elapsed >= c.revealAt
+        if (settled && Math.random() < 0.0025) c.glitchUntil = now + 120 + Math.random() * 200
+        const next = settled && now >= c.glitchUntil ? c.target : randomGlyph()
+        if (c.node.data !== next) c.node.data = next
+      }
+    },
+    60
+  )
 
   return (
-    <pre className={`font-mono whitespace-pre-wrap break-words ${className}`} aria-hidden="true">
-      {display.map((ch, i) => (
-        <span key={i} style={{ color: colors[i] || '#a3a3a3' }}>{ch}</span>
-      ))}
-    </pre>
+    <pre
+      ref={ref}
+      className={`whitespace-pre-wrap break-words font-mono ${className}`}
+      aria-hidden="true"
+    />
   )
 }

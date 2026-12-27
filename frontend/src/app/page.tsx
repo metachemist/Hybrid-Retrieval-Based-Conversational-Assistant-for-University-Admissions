@@ -185,7 +185,7 @@ export default function LandingPage() {
         {/* Nav rail */}
         <header className="relative z-10 border-b border-white/10">
           <div className="mx-auto flex h-14 max-w-shell items-center justify-between px-6 sm:px-10">
-            <nav className="flex items-center gap-7 text-[13px]">
+            <nav className="flex items-center gap-5 whitespace-nowrap text-[13px] sm:gap-7">
               <span className="border-b-2 border-white pb-[3px] font-medium text-white">
                 Rehnuma
               </span>
@@ -198,13 +198,16 @@ export default function LandingPage() {
               >
                 Architecture
               </Link>
-              <Link href="#results" className="text-muted transition-colors hover:text-white">
+              <Link
+                href="#results"
+                className="text-muted transition-colors hover:text-white max-sm:hidden"
+              >
                 Results
               </Link>
             </nav>
             <Link
               href="/chat"
-              className="rounded bg-primary-300 px-4 py-1.5 text-[13px] font-medium text-neutral-900
+              className="whitespace-nowrap rounded bg-primary-300 px-4 py-1.5 text-[13px] font-medium text-neutral-900
                          transition-colors hover:bg-primary-200"
             >
               Launch Rehnuma
@@ -214,7 +217,7 @@ export default function LandingPage() {
 
         <section className="relative z-10 mx-auto max-w-shell px-6 pb-28 pt-14 sm:px-10 sm:pb-36 sm:pt-20">
           {/* Wordmark + session meta */}
-          <Reveal className="mb-16 flex flex-col gap-6 sm:mb-24 sm:flex-row sm:items-start sm:justify-between">
+          <Reveal immediate className="mb-16 flex flex-col gap-6 sm:mb-24 sm:flex-row sm:items-start sm:justify-between">
             <p className="display-lg text-[26px] sm:text-[30px]">Rehnuma</p>
             <div className="flex items-start gap-2.5 text-[15px] leading-relaxed text-neutral-300">
               <span className="mt-[7px] h-2 w-2 shrink-0 bg-primary-300" />
@@ -229,7 +232,7 @@ export default function LandingPage() {
           <div className="grid items-start gap-14 lg:grid-cols-[1.22fr_0.78fr] lg:gap-12">
             {/* ── Headline column ── */}
             <div>
-              <Reveal delay={30}>
+              <Reveal immediate delay={30}>
                 <h1 className="display-xl text-[clamp(2.2rem,4.6vw,4rem)]">
                   Stop asking relatives.
                   <br />
@@ -237,14 +240,14 @@ export default function LandingPage() {
                 </h1>
               </Reveal>
 
-              <Reveal delay={140}>
+              <Reveal immediate delay={140}>
                 <p className="mt-9 max-w-[30rem] text-[17px] leading-[1.65] text-neutral-400">
                   Instant, cited answers about admissions: eligibility, fees, deadlines and
                   required documents, pulled straight from official policy documents.
                 </p>
               </Reveal>
 
-              <Reveal delay={220}>
+              <Reveal immediate delay={220}>
                 <div className="mt-11 flex flex-col items-stretch gap-3 sm:flex-row sm:items-start">
                   <SlideButton href="/chat" icon={<ArrowRight className="h-4 w-4" />}>
                     Take me to Rehnuma
@@ -257,7 +260,7 @@ export default function LandingPage() {
                 Three independent panels on one stage. Each is placed solely by
                 its entry in HERO_PANELS above, so any of them can be moved or
                 resized without disturbing the other two. ── */}
-            <Reveal delay={180} className="hidden lg:block">
+            <Reveal immediate delay={180} className="hidden lg:block">
               <div className="relative" style={{ height: STAGE_HEIGHT }}>
                 <FloatingPanel
                   place={HERO_PANELS.retrieve}
@@ -275,11 +278,11 @@ export default function LandingPage() {
                 >
                   <GenerativeGrid
                     className="h-full w-full"
-                    cell={2}
+                    cell={3}
                     fontSize={8}
-                    maxOpacity={0.75}
-                    minOpacity={0.25}
-                    intervalMs={50}
+                    maxOpacity={0.9}
+                    minOpacity={0.3}
+                    intervalMs={80}
                   />
                 </FloatingPanel>
 

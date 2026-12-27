@@ -2,18 +2,24 @@
 
 import { Citation } from '@/app/chat/page'
 import { ChevronDown } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 interface CitationCardProps {
   citation: Citation
+  /** Changes to a new non-zero value each time this source is picked in the answer. */
+  openSignal?: number
 }
 
 /**
  * A retrieved source rendered as one of the reference's labeled technical
  * panels: mono ref tag, squared frame, expandable excerpt.
  */
-export default function CitationCard({ citation }: CitationCardProps) {
-  const [isExpanded, setIsExpanded] = useState(false)
+export default function CitationCard({ citation, openSignal = 0 }: CitationCardProps) {
+  const [isExpanded, setIsExpanded] = useState(openSignal > 0)
+
+  useEffect(() => {
+    if (openSignal) setIsExpanded(true)
+  }, [openSignal])
 
   const pages =
     citation.page_start > 0
@@ -28,7 +34,8 @@ export default function CitationCard({ citation }: CitationCardProps) {
 
   return (
     <div
-      className={`rounded-sm border transition-colors ${
+      data-source={citation.index}
+      className={`scroll-my-4 rounded-sm border transition-colors ${
         isExpanded
           ? 'border-primary-400 bg-primary-50'
           : 'border-neutral-200 bg-white hover:border-neutral-300'

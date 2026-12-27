@@ -95,11 +95,13 @@ export default function LoginPage() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="label-mono block mb-1.5">
+              <label htmlFor="email" className="label-mono block mb-1.5">
                 Email
               </label>
               <input
+                id="email"
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
                 required
@@ -113,7 +115,7 @@ export default function LoginPage() {
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="label-mono">
+                <label htmlFor="password" className="label-mono">
                   Password
                 </label>
                 <Link href="/forgot-password"
@@ -122,7 +124,9 @@ export default function LoginPage() {
                 </Link>
               </div>
               <input
+                id="password"
                 type="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 required

@@ -1,22 +1,9 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { useAnimationLoop } from '@/lib/useAnimationLoop'
 
-// Layered sine/cosine hash sampled at a few different frequencies and phase
-// speeds — smooth, spatially-continuous pseudo-noise without pulling in a
-// real Perlin/Simplex library. Combining bands at different scales is what
-// produces contiguous light/dark *regions* (not per-cell static), so the
-// field reads as flowing bands rather than television snow.
-function noise2D(x: number, y: number, t: number): number {
-  const n1 = Math.sin(x * 0.035 + t * 0.35) * Math.cos(y * 0.045 - t * 0.25)
-  const n2 = Math.sin((x + y) * 0.02 + t * 0.15)
-  const n3 = Math.cos(x * 0.06 - y * 0.05 + t * 0.1)
-  const n = (n1 * 1.2 + n2 * 0.9 + n3 * 0.5) / 2.6
-  // push toward the extremes so mid-grey noise collapses into clear
-  // black-or-dense regions instead of an even haze
-  const shaped = Math.sign(n) * Math.pow(Math.abs(n), 0.6)
-  return Math.min(1, Math.max(0, (shaped + 1) / 2))
-}
+const DEFAULT_CHARS = [' ', '.', ':', '-', '+', '*', '#', '%', '@']
 
 /**
  * Preset for using the grid as page-level background texture. Heavy generative
@@ -28,7 +15,7 @@ export const AMBIENT_FIELD = {
   threshold: 0.72,
   minOpacity: 0.05,
   maxOpacity: 0.2,
-  intervalMs: 130,
+  intervalMs: 140,
 }
 
 interface GenerativeGridProps {
@@ -63,16 +50,57 @@ interface GenerativeGridProps {
   quietOpacity?: number
 }
 
+/** The non-empty pixels of one rasterised glyph, relative to its cell centre. */
+interface GlyphMask {
+  dx: number[]
+  dy: number[]
+  /** coverage, 0-1 */
+  alpha: number[]
+}
+
+interface Field {
+  ctx: CanvasRenderingContext2D
+  image: ImageData
+  glyphs: GlyphMask[]
+  dpr: number
+  cols: number
+  rows: number
+}
+
+function rasterise(glyph: string, fontPx: number): GlyphMask {
+  const mask: GlyphMask = { dx: [], dy: [], alpha: [] }
+  const size = Math.ceil(fontPx * 1.5)
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = size
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return mask
+  ctx.font = `${fontPx}px monospace`
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'center'
+  ctx.fillText(glyph, size / 2, size / 2)
+  const { data } = ctx.getImageData(0, 0, size, size)
+  const half = Math.floor(size / 2)
+  for (let i = 0; i < size * size; i++) {
+    const alpha = data[i * 4 + 3]
+    if (alpha < 8) continue
+    mask.dx.push((i % size) - half)
+    mask.dy.push(Math.floor(i / size) - half)
+    mask.alpha.push(alpha / 255)
+  }
+  return mask
+}
+
 /**
  * Full-field generative character grid, driven by cheap procedural noise.
- * Recomputes and redraws the whole canvas on a throttled interval (not per
- * -character DOM nodes, not requestAnimationFrame-per-frame) so dense,
- * contiguous regions of glyphs stay cheap even across a large hero area.
+ *
+ * Glyphs are rasterised once, then stamped into a single pixel buffer that is
+ * uploaded once per repaint. Drawing each cell through the canvas API instead
+ * (thousands of fillText or drawImage calls) blocked the main thread.
  */
 export default function GenerativeGrid({
   className = '',
   accent = '218, 250, 156', // primary-300 (#dafa9c)
-  chars = [' ', '.', ':', '-', '+', '*', '#', '%', '@'],
+  chars = DEFAULT_CHARS,
   cell = 10,
   fontSize = 8,
   minOpacity = 0.07,
@@ -85,6 +113,75 @@ export default function GenerativeGrid({
   quietOpacity = 0.1,
 }: GenerativeGridProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const fieldRef = useRef<Field | null>(null)
+  const ramp = chars.join('')
+
+  function paint(now: number) {
+    const field = fieldRef.current
+    if (!field) return
+    const { ctx, image, glyphs, dpr, cols, rows } = field
+    const { data, width, height } = image
+    const t = now / 1000
+
+    // Colour is constant, so only the alpha bytes ever change.
+    for (let i = 3; i < data.length; i += 4) data[i] = 0
+
+    // Layered sines at different scales give contiguous light/dark regions
+    // rather than static. Every term depends on x, y or x+y alone (the third
+    // is split with cos(a-b) = cos a cos b + sin a sin b), so the trig is done
+    // once per row/column instead of once per cell.
+    const colA = new Float32Array(cols)
+    const colCos = new Float32Array(cols)
+    const colSin = new Float32Array(cols)
+    const mask = new Float32Array(cols)
+    for (let c = 0; c < cols; c++) {
+      colA[c] = Math.sin(c * 0.035 + t * 0.35) * 1.2
+      colCos[c] = Math.cos(c * 0.06 + t * 0.1) * 0.5
+      colSin[c] = Math.sin(c * 0.06 + t * 0.1) * 0.5
+      const ramped = (c / cols - quietUntil + 0.06) / 0.12
+      mask[c] =
+        quietUntil > 0
+          ? quietOpacity + Math.min(1, Math.max(0, ramped)) * (1 - quietOpacity)
+          : 1
+    }
+    const diagonal = new Float32Array(cols + rows)
+    for (let d = 0; d < diagonal.length; d++) diagonal[d] = Math.sin(d * 0.02 + t * 0.15) * 0.9
+
+    for (let r = 0; r < rows; r++) {
+      const rowA = Math.cos(r * 0.045 - t * 0.25)
+      const rowCos = Math.cos(r * 0.05)
+      const rowSin = Math.sin(r * 0.05)
+
+      for (let c = 0; c < cols; c++) {
+        const raw = (colA[c] * rowA + diagonal[c + r] + colCos[c] * rowCos + colSin[c] * rowSin) / 2.6
+        // push toward the extremes so mid-grey noise collapses into clear
+        // black-or-dense regions instead of an even haze
+        const n = Math.min(1, (Math.sign(raw) * Math.pow(Math.abs(raw), 0.6) + 1) / 2)
+        if (n < threshold) continue
+
+        const strength = (n - threshold) / (1 - threshold)
+        const glyph =
+          Math.random() < glitchChance
+            ? Math.floor(Math.random() * ramp.length)
+            : Math.min(ramp.length - 1, Math.floor(strength * ramp.length))
+        if (ramp[glyph] === ' ') continue
+
+        const opacity = (minOpacity + strength * (maxOpacity - minOpacity)) * mask[c] * 255
+        const x = Math.round(((c + 0.5) * cell + (Math.random() - 0.5) * jitter) * dpr)
+        const y = Math.round(((r + 0.5) * cell + (Math.random() - 0.5) * jitter) * dpr)
+        const { dx, dy, alpha } = glyphs[glyph]
+        for (let i = 0; i < alpha.length; i++) {
+          const px = x + dx[i]
+          const py = y + dy[i]
+          if (px < 0 || py < 0 || px >= width || py >= height) continue
+          const at = (py * width + px) * 4 + 3
+          // source-over, so overlapping glyphs build up into solid regions
+          data[at] += alpha[i] * opacity * (1 - data[at] / 255)
+        }
+      }
+    }
+    ctx.putImageData(image, 0, 0)
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -92,87 +189,47 @@ export default function GenerativeGrid({
     const ctx = canvas?.getContext('2d')
     if (!canvas || !parent || !ctx) return
 
-    let width = 0
-    let height = 0
-    let cols = 0
-    let rows = 0
-    let raf = 0
-    let lastPaint = 0
-    const start = performance.now()
+    // This is texture, not text: rendering it at full retina density
+    // quadruples the pixels for no visible gain.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    const glyphs = Array.from(ramp, glyph => rasterise(glyph, fontSize * dpr))
+    const [red, green, blue] = accent.split(',').map(Number)
 
-    function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      width = parent!.clientWidth
-      height = parent!.clientHeight
-      canvas!.width = width * dpr
-      canvas!.height = height * dpr
-      canvas!.style.width = `${width}px`
-      canvas!.style.height = `${height}px`
-      ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx!.font = `${fontSize}px monospace`
-      ctx!.textBaseline = 'middle'
-
-      cols = Math.ceil(width / cell)
-      rows = Math.ceil(height / cell)
-    }
-
-    function paint(now: number) {
-      const t = (now - start) / 1000
-      ctx!.clearRect(0, 0, width, height)
-
-      const quietPx = width * quietUntil
-      const bandPx = width * 0.12
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const n = noise2D(c, r, t)
-          if (n < threshold) continue
-
-          const strength = (n - threshold) / (1 - threshold)
-          const rampIdx = Math.min(chars.length - 1, Math.floor(strength * chars.length))
-          const glyph =
-            Math.random() < glitchChance
-              ? chars[Math.floor(Math.random() * chars.length)]
-              : chars[rampIdx]
-          if (glyph === ' ') continue
-
-          let opacity = minOpacity + strength * (maxOpacity - minOpacity)
-
-          if (quietUntil > 0) {
-            const px = c * cell
-            const edge = quietPx - bandPx / 2
-            const mask =
-              px < edge ? quietOpacity : px > edge + bandPx ? 1 : quietOpacity + ((px - edge) / bandPx) * (1 - quietOpacity)
-            opacity *= mask
-          }
-          if (opacity <= 0.015) continue
-
-          const dx = (Math.random() - 0.5) * jitter
-          const dy = (Math.random() - 0.5) * jitter
-
-          ctx!.fillStyle = `rgba(${accent}, ${opacity.toFixed(3)})`
-          ctx!.fillText(glyph, c * cell + cell / 2 + dx, r * cell + cell / 2 + dy)
-        }
+    const resize = () => {
+      const width = parent.clientWidth
+      const height = parent.clientHeight
+      if (!width || !height) {
+        fieldRef.current = null // hidden at this breakpoint
+        return
       }
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+      const image = ctx.createImageData(canvas.width, canvas.height)
+      for (let i = 0; i < image.data.length; i += 4) {
+        image.data[i] = red
+        image.data[i + 1] = green
+        image.data[i + 2] = blue
+      }
+      fieldRef.current = {
+        ctx,
+        image,
+        glyphs,
+        dpr,
+        cols: Math.ceil(width / cell),
+        rows: Math.ceil(height / cell),
+      }
+      // Resizing clears the canvas; repaint now so it never flashes empty.
+      paint(performance.now())
     }
 
-    function tick(now: number) {
-      raf = requestAnimationFrame(tick)
-      if (now - lastPaint < intervalMs) return
-      lastPaint = now
-      paint(now)
-    }
-
-    resize()
-    window.addEventListener('resize', resize)
-    raf = requestAnimationFrame(tick)
-
-    return () => {
-      cancelAnimationFrame(raf)
-      window.removeEventListener('resize', resize)
-    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(parent)
+    return () => observer.disconnect()
+    // `paint` reads only refs and the same props listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accent, cell, fontSize, minOpacity, maxOpacity, intervalMs, jitter, glitchChance, threshold, quietUntil, quietOpacity])
+  }, [accent, ramp, cell, fontSize])
+
+  useAnimationLoop(canvasRef, paint, intervalMs)
 
   return <canvas ref={canvasRef} className={className} aria-hidden="true" />
 }

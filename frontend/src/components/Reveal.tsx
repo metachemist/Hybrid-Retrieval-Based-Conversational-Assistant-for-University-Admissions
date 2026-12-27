@@ -9,6 +9,9 @@ interface RevealProps {
   delay?: number
   /** how far into the viewport the element must come before firing */
   threshold?: number
+  /** Above-the-fold content: animate from first paint in pure CSS, instead of
+   *  staying invisible until the page's JavaScript has loaded. */
+  immediate?: boolean
   as?: 'div' | 'section' | 'li' | 'header'
 }
 
@@ -22,6 +25,7 @@ export default function Reveal({
   className = '',
   delay = 0,
   threshold = 0.15,
+  immediate = false,
   as: Tag = 'div',
 }: RevealProps) {
   const ref = useRef<HTMLElement>(null)
@@ -29,10 +33,8 @@ export default function Reveal({
 
   useEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || immediate) return
 
-    // Anything already on screen at mount (the hero) should animate straight
-    // away rather than wait for a scroll that may never come.
     const observer = new IntersectionObserver(
       entries => {
         if (entries[0].isIntersecting) {
@@ -44,13 +46,13 @@ export default function Reveal({
     )
     observer.observe(el)
     return () => observer.disconnect()
-  }, [threshold])
+  }, [threshold, immediate])
 
   return (
     <Tag
       ref={ref as never}
-      className={`reveal ${visible ? 'is-visible' : ''} ${className}`}
-      style={{ transitionDelay: `${delay}ms` }}
+      className={`${immediate ? 'animate-in-up' : `reveal ${visible ? 'is-visible' : ''}`} ${className}`}
+      style={immediate ? { animationDelay: `${delay}ms` } : { transitionDelay: `${delay}ms` }}
     >
       {children}
     </Tag>

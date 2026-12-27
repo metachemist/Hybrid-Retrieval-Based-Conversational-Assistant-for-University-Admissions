@@ -29,22 +29,24 @@ export default function CursorSquare() {
       tx = e.clientX
       ty = e.clientY
       el!.style.opacity = '1'
+      if (!raf) raf = requestAnimationFrame(tick)
     }
     function onLeave() {
       el!.style.opacity = '0'
     }
 
     function tick() {
-      raf = requestAnimationFrame(tick)
       // critically-damped-ish follow; the lag is the whole effect
       x += (tx - x) * 0.14
       y += (ty - y) * 0.14
       el!.style.transform = `translate3d(${x - 5}px, ${y - 5}px, 0)`
+      // Sleep once caught up; the next mousemove wakes the loop again.
+      const settled = Math.abs(tx - x) < 0.1 && Math.abs(ty - y) < 0.1
+      raf = settled ? 0 : requestAnimationFrame(tick)
     }
 
     window.addEventListener('mousemove', onMove, { passive: true })
     document.addEventListener('mouseleave', onLeave)
-    raf = requestAnimationFrame(tick)
 
     return () => {
       cancelAnimationFrame(raf)
@@ -58,7 +60,7 @@ export default function CursorSquare() {
       ref={ref}
       aria-hidden="true"
       className="pointer-events-none fixed left-0 top-0 z-[60] h-2.5 w-2.5 bg-primary-300 opacity-0
-                 transition-opacity duration-300 mix-blend-difference max-lg:hidden"
+                 transition-opacity duration-300 max-lg:hidden"
     />
   )
 }
