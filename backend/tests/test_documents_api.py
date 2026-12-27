@@ -128,3 +128,15 @@ def test_stats(admin):
 def test_get_one(admin):
     assert admin.get("/api/documents/d3").json()["chunk_count"] == 3
     assert admin.get("/api/documents/nope").status_code == 404
+
+
+def test_delete_clears_cached_answers(admin, engine, monkeypatch):
+    cleared = []
+    monkeypatch.setattr(documents.cache, "clear", lambda: cleared.append(True))
+    # The ORM cascade loads every chunk column, which this minimal schema lacks.
+    with engine.begin() as conn:
+        for column in ("section_header", "page_start", "page_end", "chunk_type",
+                       "chunk_order", "created_at", "content_tsv"):
+            conn.execute(text(f"ALTER TABLE chunks ADD COLUMN {column}"))
+    assert admin.delete("/api/documents/d2").status_code == 200
+    assert cleared == [True]

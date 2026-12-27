@@ -19,8 +19,8 @@ Final Year Project, University of Karachi. Live deployment: Vercel (frontend) + 
    Count / "list all" questions take a wider recall-oriented path instead of top-k.
 3. The top chunks are assembled into a RAG prompt and sent to the LLM. Answers carry
    inline `[1] [2]` markers that map to the retrieved sources.
-4. Responses stream to the client over Server-Sent Events. Completed answers are cached in
-   Redis (when configured) and every query is logged for the analytics dashboard.
+4. Responses stream to the client over Server-Sent Events. Completed answers are cached
+   (in Redis when reachable, otherwise in memory) and every query is logged for the analytics dashboard.
 
 ## Features
 
@@ -32,7 +32,7 @@ Final Year Project, University of Karachi. Live deployment: Vercel (frontend) + 
   per-provider circuit breaker
 - **Auth** — registration, login, and forgot / reset password (JWT, bcrypt)
 - **Admin dashboard** — document upload / reindex / delete, plus usage analytics
-- **Caching & rate limiting** — optional Redis response cache; per-IP rate limits on chat and auth
+- **Caching & rate limiting** — answers cached in Redis or in memory, cleared when documents change; per-IP rate limits on chat and auth
 - **Monitoring** — optional Sentry error tracking
 
 ## Tech stack
@@ -110,7 +110,7 @@ OPENAI_MODEL="gpt-4o"             # only used when OPENAI_API_KEY is set
 EMBEDDING_MODEL="gemini-embedding-001"
 EMBEDDING_DIMENSION=768            # keep in sync with the models + alembic migrations
 
-REDIS_URL="redis://localhost:6379"  # blank disables the response cache
+REDIS_URL="redis://localhost:6379"  # optional; without it answers are cached in memory
 
 # The app refuses to start with these placeholders unless DEBUG=true.
 # Generate: python -c "import secrets; print(secrets.token_urlsafe(48))"

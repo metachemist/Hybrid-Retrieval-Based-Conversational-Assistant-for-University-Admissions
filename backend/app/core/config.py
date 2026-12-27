@@ -58,6 +58,17 @@ class Settings(BaseSettings):
     # Per-call retry budget for a single Gemini model on transient failures
     # (429 / 5xx / network blip). 1 disables retries.
     GEMINI_MAX_ATTEMPTS: int = 3
+    # Longest a model may take, retries included, before the next one is tried.
+    # Streaming counts up to the first text; a whole answer is one deadline.
+    # Whole answers take ~4 s (39 of 40 on the primary were within 8 s), but
+    # a stalled call used to hold the user for the SDK's full 60 s, per model.
+    # The last model gets longer, since nothing is left to fall back to.
+    LLM_FIRST_TEXT_TIMEOUT: float = 8.0
+    LLM_FIRST_TEXT_TIMEOUT_LAST: float = 20.0
+    LLM_ANSWER_TIMEOUT: float = 30.0
+    LLM_ANSWER_TIMEOUT_LAST: float = 45.0
+    # Longest silence tolerated mid-answer before it is reported as cut off.
+    LLM_STREAM_IDLE_TIMEOUT: float = 20.0
 
     # Where uploaded source PDFs are written. Relative paths resolve against the
     # process working directory. NOTE: on an ephemeral filesystem (e.g. Render's
@@ -78,6 +89,8 @@ class Settings(BaseSettings):
     RRF_WEIGHT_SEMANTIC: float = 0.5
 
     # Caching
+    # Shared cache. Without a reachable Redis, answers are cached in process
+    # memory instead (see app/core/cache.py).
     REDIS_URL: str | None = "redis://localhost:6379"
     CACHE_TTL_SECONDS: int = 86400  # 24 hours
 

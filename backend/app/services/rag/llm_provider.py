@@ -101,6 +101,27 @@ def _describe_empty(payload) -> str:
     return "empty response"
 
 
+async def _with_deadlines(
+    stream: AsyncGenerator[str, None], first: float, idle: float
+) -> AsyncGenerator[str, None]:
+    """Pass a stream through, raising TimeoutError if the first chunk takes
+    longer than `first` seconds or any later one longer than `idle`."""
+    limit = first
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(limit):
+                    chunk = await anext(stream)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                raise TimeoutError(f"no text for {limit:g}s") from None
+            yield chunk
+            limit = idle
+    finally:
+        await stream.aclose()
+
+
 class LLMProviderBase(ABC):
     """Base class for LLM providers."""
 
@@ -374,6 +395,12 @@ class LLMProvider:
     _circuit_breaker_threshold = 5
     _circuit_breaker_cooldown = 30.0
 
+    # A model that ran out its deadline goes to the back of the queue for this
+    # long. The breaker above needs five failures in a row, which on light
+    # traffic means five users each sitting through the full deadline. Demoted
+    # rather than skipped, so it is still there if the others fail.
+    _stall_cooldown = 300.0
+
     def __init__(self):
         providers: list[LLMProviderBase] = [
             GeminiProvider(),  # primary (free tier)
@@ -397,6 +424,7 @@ class LLMProvider:
                 p.retry_overloaded = False
         self._failure_counts: dict[str, int] = {p.name: 0 for p in self.providers}
         self._last_failure_at: dict[str, float] = {p.name: 0.0 for p in self.providers}
+        self._stalled_until: dict[str, float] = {}
 
     def _is_tripped(self, provider_name: str) -> bool:
         """True if the provider's breaker is open and still within its cooldown."""
@@ -407,9 +435,19 @@ class LLMProvider:
             return False
         return True
 
+    def _queue(self) -> list[LLMProviderBase]:
+        """Providers in the order to try them: recently stalled ones last."""
+        now = time.monotonic()
+        return sorted(self.providers, key=lambda p: self._stalled_until.get(p.name, 0.0) > now)
+
+    def _is_last(self, provider: LLMProviderBase, queue: list[LLMProviderBase]) -> bool:
+        """True if no usable provider follows this one in the queue."""
+        later = queue[queue.index(provider) + 1:]
+        return not any(p.is_available and not self._is_tripped(p.name) for p in later)
+
     def _get_available_provider(self) -> LLMProviderBase | None:
         """Get the first available provider whose breaker is not open."""
-        for provider in self.providers:
+        for provider in self._queue():
             if provider.is_available and not self._is_tripped(provider.name):
                 return provider
         return None
@@ -417,9 +455,12 @@ class LLMProvider:
     def _record_success(self, provider_name: str):
         """Record successful request for a provider."""
         self._failure_counts[provider_name] = 0
+        self._stalled_until.pop(provider_name, None)
 
-    def _record_failure(self, provider_name: str):
+    def _record_failure(self, provider_name: str, error: Exception):
         """Record failed request for a provider."""
+        if isinstance(error, TimeoutError):
+            self._stalled_until[provider_name] = time.monotonic() + self._stall_cooldown
         self._failure_counts[provider_name] = min(
             self._failure_counts[provider_name] + 1,
             self._circuit_breaker_threshold + 1
@@ -468,7 +509,8 @@ class LLMProvider:
 
         last_error = None
 
-        for provider in self.providers:
+        queue = self._queue()
+        for provider in queue:
             if not provider.is_available:
                 continue
 
@@ -477,19 +519,19 @@ class LLMProvider:
                 continue
 
             try:
-                response = await provider.generate(
-                    prompt,
-                    system_prompt,
-                    temperature,
-                    max_tokens
+                response = await asyncio.wait_for(
+                    provider.generate(prompt, system_prompt, temperature, max_tokens),
+                    settings.LLM_ANSWER_TIMEOUT_LAST
+                    if self._is_last(provider, queue)
+                    else settings.LLM_ANSWER_TIMEOUT,
                 )
                 self._record_success(provider.name)
                 logger.info(f"Successfully generated response using {provider.name}")
                 return response, provider.name
 
             except Exception as e:
-                logger.error(f"Error with {provider.name}: {e}")
-                self._record_failure(provider.name)
+                logger.error(f"Error with {provider.name}: {e or type(e).__name__}")
+                self._record_failure(provider.name, e)
                 last_error = e
 
         # All providers failed
@@ -548,7 +590,8 @@ class LLMProvider:
 
         last_error = None
 
-        for provider in self.providers:
+        queue = self._queue()
+        for provider in queue:
             if not provider.is_available:
                 continue
 
@@ -558,11 +601,12 @@ class LLMProvider:
 
             emitted = False
             try:
-                async for chunk in provider.generate_stream(
-                    prompt,
-                    system_prompt,
-                    temperature,
-                    max_tokens
+                async for chunk in _with_deadlines(
+                    provider.generate_stream(prompt, system_prompt, temperature, max_tokens),
+                    first=settings.LLM_FIRST_TEXT_TIMEOUT_LAST
+                    if self._is_last(provider, queue)
+                    else settings.LLM_FIRST_TEXT_TIMEOUT,
+                    idle=settings.LLM_STREAM_IDLE_TIMEOUT,
                 ):
                     emitted = True
                     yield chunk, provider.name
@@ -571,7 +615,7 @@ class LLMProvider:
 
             except Exception as e:
                 logger.error(f"Streaming error with {provider.name}: {e}")
-                self._record_failure(provider.name)
+                self._record_failure(provider.name, e)
                 last_error = e
                 if emitted:
                     # Partial answer already sent; the caller must surface the

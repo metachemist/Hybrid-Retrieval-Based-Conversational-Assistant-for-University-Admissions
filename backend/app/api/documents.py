@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..core import cache
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import require_admin
@@ -145,6 +146,7 @@ async def upload_document(
         # Bulk insert chunks
         db.bulk_save_objects(chunks_to_store)
         db.commit()
+        cache.clear()
 
         return IngestResponse(
             document_id=str(document.id),
@@ -254,6 +256,7 @@ async def delete_document(
     # Delete document
     db.delete(document)
     db.commit()
+    cache.clear()
 
     return {"status": "deleted", "document_id": document_id}
 
@@ -318,6 +321,7 @@ async def reindex_document(
         db.bulk_save_objects(chunks_to_store)
         db.commit()
 
+        cache.clear()
         return {"status": "completed", "chunks_reindexed": len(chunks_to_store)}
 
     except Exception as e:
