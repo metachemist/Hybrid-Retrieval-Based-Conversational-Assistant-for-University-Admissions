@@ -14,9 +14,9 @@ interface KpiCardProps {
  */
 export default function KpiCard({ label, value, sub }: KpiCardProps) {
   return (
-    <div className="rounded-sm border border-neutral-200 border-l-2 border-l-primary-600 bg-white p-5">
+    <div className="rounded-sm border border-neutral-200 border-l-2 border-l-primary-600 bg-white p-4 sm:p-5">
       <p className="label-mono">{label}</p>
-      <p className="mt-3 text-[32px] font-semibold leading-none text-neutral-900">{value}</p>
+      <p className="mt-3 text-[26px] font-semibold leading-none text-neutral-900 sm:text-[32px]">{value}</p>
       {sub && <p className="mt-2.5 text-[13px] text-neutral-500">{sub}</p>}
     </div>
   )

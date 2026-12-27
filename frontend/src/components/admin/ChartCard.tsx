@@ -58,7 +58,7 @@ export default function ChartCard({ title, subtitle, columns, rows, children }: 
         {view === 'chart' ? (
           children
         ) : (
-          <div className="max-h-[240px] overflow-y-auto">
+          <div className="max-h-[220px] overflow-y-auto">
             <table className="w-full text-[13px]">
               <thead className="sticky top-0 bg-white">
                 <tr className="border-b border-neutral-200 text-left">

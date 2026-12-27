@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react'
 import { api } from './api'
 
 interface AuthUser {
@@ -79,12 +79,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return persist(data.access_token)
   }
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem('auth_token')
     api.clearToken()
     setToken(null)
     setUser(null)
-  }
+  }, [])
+
+  useEffect(() => {
+    api.onSessionExpired = logout
+    return () => {
+      api.onSessionExpired = null
+    }
+  }, [logout])
 
   return (
     <AuthContext.Provider value={{ user, token, login, register, logout, isLoading }}>

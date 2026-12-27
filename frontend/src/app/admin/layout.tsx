@@ -15,6 +15,10 @@ const FOOTER_LINK =
   'flex w-full items-center gap-2.5 rounded-sm px-3 py-2 font-mono text-[12px] uppercase ' +
   'tracking-tighter2 text-muted transition-colors hover:bg-white/5 hover:text-white'
 
+const ICON_LINK =
+  'flex h-10 w-10 items-center justify-center rounded-sm text-neutral-400 transition-colors ' +
+  'hover:bg-white/5 hover:text-white'
+
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const { user, logout, isLoading } = useAuth()
   const router = useRouter()
@@ -28,14 +32,55 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   if (isLoading || !user || user.role !== 'admin') return null
 
+  const signOut = () => {
+    logout()
+    router.push('/')
+  }
+
   const initials = (user.email || 'AD').slice(0, 2).toUpperCase()
 
   return (
-    <div className="flex min-h-screen bg-neutral-50">
+    <div className="flex min-h-screen flex-col bg-neutral-50 lg:flex-row">
+      {/* ══ Top bar, below lg: a fixed sidebar would take most of a phone ══ */}
+      <header className="sticky top-0 z-20 bg-ink lg:hidden">
+        <div className="flex h-14 items-center justify-between px-4 sm:px-10">
+          <Link href="/admin" className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-sm bg-primary-300">
+              <GraduationCap className="h-4 w-4 text-neutral-900" strokeWidth={2} />
+            </span>
+            <span className="display-lg text-[14px] leading-none text-white">Admin Console</span>
+          </Link>
+          <div className="flex items-center">
+            <Link href="/chat" aria-label="Back to chatbot" className={ICON_LINK}>
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+            <button onClick={signOut} aria-label="Sign out" className={ICON_LINK}>
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <nav className="flex border-t border-white/10 px-2 sm:px-8">
+          {navItems.map(({ href, label }) => (
+            <Link
+              key={href}
+              href={href}
+              aria-current={pathname === href ? 'page' : undefined}
+              className={`border-b-2 px-3 py-2.5 text-[14px] transition-colors ${
+                pathname === href
+                  ? 'border-primary-300 font-medium text-white'
+                  : 'border-transparent text-neutral-400 hover:text-white'
+              }`}
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
+      </header>
+
       {/* ══ Sidebar ══════════════════════════════════════════ */}
       {/* Sticky, viewport-tall: the page itself is the scroller, so without this
           the nav scrolls away and leaves an empty column beside the content. */}
-      <aside className="sticky top-0 flex h-screen w-60 flex-shrink-0 flex-col bg-ink">
+      <aside className="sticky top-0 hidden h-screen w-60 flex-shrink-0 flex-col bg-ink lg:flex">
         <div className="border-b border-white/10 px-5 py-4">
           <Link href="/admin" className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 items-center justify-center rounded-sm bg-primary-300">
@@ -79,10 +124,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             Back to chatbot
           </Link>
           <button
-            onClick={() => {
-              logout()
-              router.push('/')
-            }}
+            onClick={signOut}
             className={FOOTER_LINK}
           >
             <LogOut className="h-4 w-4" />

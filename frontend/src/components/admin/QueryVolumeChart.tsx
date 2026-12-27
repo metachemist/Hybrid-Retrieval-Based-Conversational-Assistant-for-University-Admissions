@@ -55,7 +55,7 @@ export default function QueryVolumeChart({ data, days }: { data: Point[]; days: 
       rows={series.map(d => ({ label: d.label, value: d.count }))}
     >
       <ResponsiveContainer width="100%" height={220}>
-        <AreaChart data={series} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
+        <AreaChart data={series} margin={{ top: 4, right: 22, left: -20, bottom: 0 }}>
           <CartesianGrid stroke={GRID} vertical={false} />
           <XAxis
             dataKey="label"
@@ -73,6 +73,7 @@ export default function QueryVolumeChart({ data, days }: { data: Point[]; days: 
               measured. */}
           <Area
             type="linear"
+            animationDuration={300}
             dataKey="count"
             name="Queries"
             stroke={SERIES_1}

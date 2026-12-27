@@ -38,6 +38,7 @@ export default function LanguageChart({ data }: { data: LanguageStat[] }) {
               re-encode bar length as colour on categories with no natural order. */}
           <Bar
             dataKey="count"
+            animationDuration={300}
             name="Queries"
             fill={SERIES_1}
             radius={[4, 4, 0, 0]}

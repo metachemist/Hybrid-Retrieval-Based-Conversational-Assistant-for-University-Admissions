@@ -105,6 +105,8 @@ export interface AdminUser {
 class ApiClient {
   private baseUrl: string
   private token: string | null = null
+  /** Called when the server rejects the stored session (expired or revoked). */
+  onSessionExpired: (() => void) | null = null
 
   constructor(baseUrl: string = API_URL) {
     this.baseUrl = baseUrl
@@ -122,6 +124,10 @@ class ApiClient {
     return this.token ? { Authorization: `Bearer ${this.token}` } : {}
   }
 
+  private checkSession(response: Response) {
+    if (response.status === 401 && this.token) this.onSessionExpired?.()
+  }
+
   private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     const response = await fetch(`${this.baseUrl}${endpoint}`, {
       headers: {
@@ -131,6 +137,7 @@ class ApiClient {
       },
       ...options,
     })
+    this.checkSession(response)
 
     if (!response.ok) {
       let message = response.statusText || `Request failed (${response.status})`
@@ -284,6 +291,7 @@ class ApiClient {
       headers: this.authHeaders(),
       body: formData,
     })
+    this.checkSession(response)
 
     if (!response.ok) {
       let message = response.statusText || `Upload failed (${response.status})`

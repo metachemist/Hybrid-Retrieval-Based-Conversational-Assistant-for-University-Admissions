@@ -48,6 +48,7 @@ export default function TopicChart({ data }: { data: TopicStat[] }) {
           {/* Single measure → single colour; the category is already on the axis. */}
           <Bar
             dataKey="count"
+            animationDuration={300}
             name="Queries"
             fill={SERIES_1}
             radius={[0, 4, 4, 0]}
