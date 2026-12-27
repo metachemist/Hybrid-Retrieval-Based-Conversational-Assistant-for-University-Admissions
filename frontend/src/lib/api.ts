@@ -268,8 +268,17 @@ class ApiClient {
   // Documents
   // -------------------------------------------------------------------------
 
-  async listDocuments(skip: number = 0, limit: number = 50): Promise<DocumentInfo[]> {
-    return this.request<DocumentInfo[]>(`/api/documents?skip=${skip}&limit=${limit}`)
+  /** Every indexed document, newest first, however many pages that takes. */
+  async listDocuments(): Promise<DocumentInfo[]> {
+    const pageSize = 100 // the most the API returns at once
+    const all: DocumentInfo[] = []
+    for (;;) {
+      const page = await this.request<DocumentInfo[]>(
+        `/api/documents?skip=${all.length}&limit=${pageSize}`
+      )
+      all.push(...page)
+      if (page.length < pageSize) return all
+    }
   }
 
   async getDocument(documentId: string): Promise<DocumentInfo> {

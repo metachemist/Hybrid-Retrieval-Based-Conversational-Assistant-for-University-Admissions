@@ -131,7 +131,7 @@ Frontend: `frontend/.env.local` needs `NEXT_PUBLIC_API_URL` (the backend base UR
 | `POST` | `/api/auth/register` · `/api/auth/login` | JWT; `admin_key` on register grants the admin role |
 | `GET`  | `/api/auth/me` | Current user profile |
 | `POST` | `/api/auth/forgot-password` · `/api/auth/reset-password` | Token-based reset |
-| `GET`  | `/api/documents` · `/api/documents/{id}` · `/api/documents/stats` | Public reads |
+| `GET`  | `/api/documents` · `/api/documents/{id}` · `/api/documents/stats` | Admin only |
 | `POST` | `/api/documents/upload` · `/api/documents/{id}/reindex` | Admin only |
 | `DELETE` | `/api/documents/{id}` | Admin only |
 | `GET`  | `/api/admin/analytics/{overview,queries,languages,topics,performance,top-queries}` | Admin only |

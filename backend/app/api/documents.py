@@ -3,7 +3,8 @@ Documents API Endpoints
 
 Handles document upload, ingestion, and management.
 """
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, ConfigDict
 from typing import List, Optional
@@ -160,68 +161,75 @@ async def upload_document(
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 
-@router.get("/documents", response_model=List[DocumentInfo])
-async def list_documents(
-    skip: int = 0,
-    limit: int = 50,
-    db: Session = Depends(get_db)
-):
-    """List all indexed documents."""
-    documents = db.query(Document).offset(skip).limit(limit).all()
-    
-    # Get chunk counts
-    result = []
-    for doc in documents:
-        chunk_count = db.query(Chunk).filter(Chunk.doc_id == doc.id).count()
-        result.append(DocumentInfo(
-            id=str(doc.id),
-            title=doc.title,
-            year=doc.year,
-            total_pages=0,  # Would need to extract from metadata
-            chunk_count=chunk_count,
-            ingested_at=doc.ingested_at
-        ))
-    
-    return result
+def _documents_with_counts(db: Session):
+    """Documents paired with their chunk counts, in a single query.
+
+    Counting per document cost one round trip to Neon each. The outer join
+    keeps documents that have no chunks.
+    """
+    return (
+        db.query(Document, func.count(Chunk.id))
+        .outerjoin(Chunk, Chunk.doc_id == Document.id)
+        .group_by(Document.id)
+    )
 
 
-@router.get("/documents/stats")
-async def get_stats(db: Session = Depends(get_db)):
-    """Get document and chunk statistics."""
-    doc_count = db.query(Document).count()
-    chunk_count = db.query(Chunk).count()
-
-    first_chunk = db.query(Chunk).first()
-    embedding_dim = len(first_chunk.embedding) if first_chunk and first_chunk.embedding else 0
-
-    return {
-        "total_documents": doc_count,
-        "total_chunks": chunk_count,
-        "embedding_dimension": embedding_dim
-    }
-
-
-@router.get("/documents/{document_id}", response_model=DocumentInfo)
-async def get_document(
-    document_id: str,
-    db: Session = Depends(get_db)
-):
-    """Get details of a specific document."""
-    document = db.query(Document).filter(Document.id == document_id).first()
-
-    if not document:
-        raise HTTPException(status_code=404, detail="Document not found")
-
-    chunk_count = db.query(Chunk).filter(Chunk.doc_id == document.id).count()
-
+def _document_info(document: Document, chunk_count: int) -> DocumentInfo:
     return DocumentInfo(
         id=str(document.id),
         title=document.title,
         year=document.year,
-        total_pages=0,
+        total_pages=0,  # Would need to extract from metadata
         chunk_count=chunk_count,
-        ingested_at=document.ingested_at
+        ingested_at=document.ingested_at,
     )
+
+
+# The reads below are sync `def` on purpose: their database calls block, and in
+# an `async def` they would stall every other request, chat streams included.
+
+@router.get("/documents", response_model=List[DocumentInfo])
+def list_documents(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """List indexed documents, newest first."""
+    rows = (
+        _documents_with_counts(db)
+        # id breaks ties, so paging never repeats or skips a document
+        .order_by(Document.ingested_at.desc(), Document.id)
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [_document_info(document, count) for document, count in rows]
+
+
+@router.get("/documents/stats")
+def get_stats(db: Session = Depends(get_db), _=Depends(require_admin)):
+    """Get document and chunk statistics."""
+    sample = db.query(Chunk.embedding).filter(Chunk.embedding.isnot(None)).first()
+
+    return {
+        "total_documents": db.query(func.count(Document.id)).scalar(),
+        "total_chunks": db.query(func.count(Chunk.id)).scalar(),
+        "embedding_dimension": len(sample[0]) if sample else 0,
+    }
+
+
+@router.get("/documents/{document_id}", response_model=DocumentInfo)
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db),
+    _=Depends(require_admin),
+):
+    """Get details of a specific document."""
+    row = _documents_with_counts(db).filter(Document.id == document_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return _document_info(*row)
 
 
 @router.delete("/documents/{document_id}")
